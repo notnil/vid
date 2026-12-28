@@ -118,13 +118,13 @@ func (x *encWorker) searchRow(t *team, row int) {
 	s := x.sps
 	x.rec1.bins, x.marks, x.placed = x.bins[:0], x.marks[:0], x.placed[:0]
 	if x.s.temporal {
-		x.await(&x.s.lists[x.s.colList][x.s.colIdx].gate, max(min((row+1)<<s.ctb, s.h)-8, 1))
+		x.await(&x.s.lists[x.s.colList][x.s.colIdx].Gate, max(min((row+1)<<s.ctb, s.h)-8, 1))
 	}
 	cur := &t.rows[row]
 	for col := range s.ctbW {
 		if row > 0 {
 			up := &t.rows[row-1]
-			x.await(&up.gate, min(col+2, s.ctbW))
+			x.await(&up.Gate, min(col+2, s.ctbW))
 			if col == 0 {
 				x.rec1.ctx, x.usual = up.ctx, up.usual
 			}
@@ -139,7 +139,7 @@ func (x *encWorker) searchRow(t *team, row int) {
 			// What the next row starts from.
 			cur.ctx, cur.usual = x.rec1.ctx, x.usual
 		}
-		cur.advance(col + 1)
+		cur.Advance(col + 1)
 	}
 	x.marks = append(x.marks, len(x.rec1.bins))
 	x.bins = x.rec1.bins

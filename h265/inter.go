@@ -17,7 +17,7 @@ func (r *recon[T]) interTo(w *worker, to *[3][]T, strides *[3]int, x, y, pw, ph 
 	for l, ref := range m.ref {
 		if ref >= 0 {
 			pic := h.lists[l][ref&15]
-			pic.wait(min(max(y+ph+int(m.mv[l].y)>>2+4, 1), s.h))
+			pic.Wait(min(max(y+ph+int(m.mv[l].y)>>2+4, 1), s.h))
 			pics[l] = planes[T](pic)
 		}
 	}

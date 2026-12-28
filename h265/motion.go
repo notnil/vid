@@ -272,7 +272,7 @@ func (w *worker) temporalVector(x, y, pw, ph, l, ref int) (mv, bool) {
 	if col == nil {
 		return mv{}, false
 	}
-	col.wait(max(min((y>>s.ctb+1)<<s.ctb, s.h)-8, 1))
+	col.Wait(max(min((y>>s.ctb+1)<<s.ctb, s.h)-8, 1))
 	bx, by := x+pw, y+ph
 	if y>>s.ctb == by>>s.ctb && by < s.h && bx < s.w {
 		if v, ok := w.vectorFrom(col, bx, by, l, ref); ok {

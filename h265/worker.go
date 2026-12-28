@@ -174,7 +174,7 @@ func (w *worker) conceal(h *header, to int) {
 		var ref *picture
 		if len(w.refs) > 0 {
 			ref = w.refs[0]
-			ref.wait(min(y+ch, w.sps.h))
+			ref.Wait(min(y+ch, w.sps.h))
 		}
 		w.rec.conceal(w, ref, x, y, cw, ch)
 	}
@@ -195,7 +195,7 @@ func (w *worker) finished() {
 		w.keepMotion(w.rows)
 		w.rec.filter(w, w.rows)
 		if w.rows+1 < s.ctbH {
-			w.advance((w.rows+1)<<s.ctb - 8)
+			w.Advance((w.rows+1)<<s.ctb - 8)
 		}
 	}
 }

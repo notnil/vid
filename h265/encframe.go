@@ -29,7 +29,7 @@ type surface struct {
 
 func newSurface(s *sps, reference bool) *surface {
 	p := &picture{sps: s, done: make(chan struct{})}
-	p.open()
+	p.Open()
 	x := &surface{picture: p}
 	x.line = s.w + 2*border
 	x.zero = border*x.line + border
@@ -95,5 +95,5 @@ func (x *surface) complete(k *encKernels, known int) {
 		}
 	}
 	x.known, x.half = known, half
-	x.advance(half)
+	x.Advance(half)
 }

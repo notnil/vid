@@ -3,6 +3,8 @@ package h265
 import (
 	"sync"
 	"sync/atomic"
+
+	"github.com/notnil/vid/internal/par"
 )
 
 // crew has the workers of an encoder.
@@ -54,12 +56,12 @@ func (c *crew) release() {
 
 // await waits until a gate has let n pass. Meanwhile another goroutine may
 // work, or those that wait could keep the one they wait for from its work.
-func (x *encWorker) await(g *gate, n int) {
-	if g.passed(n) {
+func (x *encWorker) await(g *par.Gate, n int) {
+	if g.Passed(n) {
 		return
 	}
 	x.crew.release()
-	g.wait(n)
+	g.Wait(n)
 	x.crew.acquire()
 }
 
@@ -73,7 +75,7 @@ type record struct {
 // teamRow is a row of coding tree blocks. Its gate counts the blocks that are
 // done.
 type teamRow struct {
-	gate
+	par.Gate
 	ctx   contexts // after two blocks
 	usual [4]float32
 	record
@@ -113,7 +115,7 @@ func (c *crew) encode(j *job) {
 		t.rows = make([]teamRow, s.ctbH)
 	}
 	for i := range t.rows {
-		t.rows[i].open()
+		t.rows[i].Open()
 	}
 	first := t.first
 	first.begin(j, first)

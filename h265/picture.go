@@ -8,6 +8,7 @@ import (
 
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/internal/mem"
+	"github.com/notnil/vid/internal/par"
 )
 
 // mv is a motion vector in quarter samples.
@@ -48,13 +49,13 @@ type picture struct {
 	refs   []*picture // that the slices use
 	done   chan struct{}
 
-	users atomic.Int32
-	gate  // rows of luma samples that are final
+	users    atomic.Int32
+	par.Gate // rows of luma samples that are final
 }
 
 func (p *picture) reference() bool { return p.short || p.long }
 
-func (p *picture) finish() { p.advance(math.MaxInt32) }
+func (p *picture) finish() { p.Advance(math.MaxInt32) }
 
 // Margin after the planes, so that vector code may read past the last sample.
 const margin = 64
@@ -63,7 +64,7 @@ var keptPool mem.Pool[kept]
 
 func newPicture(s *sps) *picture {
 	p := &picture{sps: s, done: make(chan struct{})}
-	p.open()
+	p.Open()
 	p.users.Store(1)
 	w, h := s.w, s.h
 	for i := range 3 {
