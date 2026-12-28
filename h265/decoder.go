@@ -1,7 +1,10 @@
-// Package h265 decodes H.265 video, also known as HEVC.
+// Package h265 decodes and encodes H.265 video, also known as HEVC.
 //
 // The decoder reads the Main, Main 10 and range extension profiles, with
 // samples of 8 to 16 bits. Pictures are decoded on several goroutines at once.
+//
+// The encoder writes the Main profile, with B frames, trees of blocks from 64x64
+// to 8x8 samples and a lookahead that spreads the bits over frames and blocks.
 package h265
 
 import (

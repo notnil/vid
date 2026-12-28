@@ -9,10 +9,11 @@ dependencies outside the standard library.
 | Package | Reads | Writes | Not supported |
 |---|---|---|---|
 | `h264` | Baseline to High 4:4:4 Predictive, 8 to 14 bits, interlaced, lossless | High profile, 4:2:0, 8 bits, progressive | reading SP and SI slices, separate color planes, scalable and multiview layers |
+| `h265` | Main, Main 10 and the range extensions: 8 to 16 bits, all chroma formats, lossless | Main profile, 4:2:0, 8 bits | separate color planes, screen content coding, scalable and multiview layers |
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
 
-H.265, VP8, VP9, AV1 and WebM are planned.
+VP8, VP9, AV1 and WebM are planned.
 
 ## Install
 
@@ -33,6 +34,7 @@ the right ones:
 import (
 	"github.com/notnil/vid"
 	_ "github.com/notnil/vid/h264"
+	_ "github.com/notnil/vid/h265"
 	_ "github.com/notnil/vid/mp4"
 )
 
@@ -66,11 +68,12 @@ if err != nil {
 out, err := mp4.NewWriter(file, enc.Stream())
 ```
 
-Then pass each frame to `enc.Encode` and write the packets that it returns. At
+`h265.NewEncoder` takes the same options. Then pass each frame to `enc.Encode` and write the packets that it returns. At
 the end, do the same with those of `enc.Flush`, and close the writer. The
 [example](example_test.go) has all of it.
 
-- `Quality` is a constant rate factor from 1 to 51. The default is 23.
+- `Quality` is a constant rate factor from 1 to 51. The default is 23 for H.264
+  and 28 for H.265.
 - `Bitrate` aims for an average size instead.
 - `Effort` goes from 1, the fastest, to 9, the smallest files. The default is 5.
 - `LowLatency` returns the packet of each frame at once, for live video.
