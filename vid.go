@@ -57,6 +57,11 @@ type Stream struct {
 	// Width and Height are the size of the pictures; zero for audio.
 	Width, Height int
 
+	// Rotation is how far to turn the pictures clockwise to show them, in
+	// degrees: 0, 90, 180 or 270. Phones store it instead of turning the
+	// picture. Decoders ignore it.
+	Rotation int
+
 	// SampleRate and Channels describe audio; zero for video.
 	SampleRate, Channels int
 
