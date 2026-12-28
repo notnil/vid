@@ -37,7 +37,7 @@ class H265:
     decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/h265'}
     encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'x265 superfast', 'x265 medium', 'x265 slower', 'effort 5, key frames', 'gen2brain/h265']
     other = {'gen2brain/h265': ['-lib', 'gen2brain'], 'effort 5, key frames': ['-e', '5', '-key', '1']}
-    note = ('gen2brain/h265 makes key frames only, here with sample adaptive offsets, so there is a line for this library with key frames only as well. '
+    note = ('gen2brain/h265 makes key frames only, here with sample adaptive offsets and one quantizer for all blocks, which favors PSNR. For it there is a line for this library with key frames only as well. '
             'Eyevinn/hi265 is missing, as it decodes and encodes only parts of the format.')
 
     @staticmethod

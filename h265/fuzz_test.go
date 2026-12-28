@@ -22,7 +22,7 @@ func FuzzDecode(f *testing.F) {
 		f.Add(data)
 	}
 	if dir := os.Getenv("H265_STREAMS"); dir != "" {
-		files, _ := filepath.Glob(filepath.Join(dir, "*", "*.265"))
+		files, _ := filepath.Glob(filepath.Join(dir, "*.bit"))
 		for _, name := range files {
 			if data, err := os.ReadFile(name); err == nil && len(data) < 40_000 {
 				f.Add(data)

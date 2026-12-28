@@ -1,8 +1,10 @@
 # Benchmarks
 
-Made by `bench/report.py` with go1.27.5 and `GOEXPERIMENT=simd` on 4 threads of a virtual machine (Intel(R) Xeon(R) Processor). FFmpeg and x264 are C and assembly and are here as a reference.
+Made by `bench/report.py` with go1.27.5 and `GOEXPERIMENT=simd` on 4 threads of a virtual machine (Intel(R) Xeon(R) Processor). FFmpeg, x264 and x265 are C and assembly and are here as a reference.
 
-Losses are in **bold**: where another Go library, or x264 at the setting it is compared with, does better.
+The clips are niklas (1280x720, 60 frames), crowd (640x360, 100 frames), sports (1080x608, 90 frames). They are not part of the repository.
+
+Losses are in **bold**: where another Go library, or the preset medium of x264 or x265, does better.
 
 ## H.264 decoding
 
@@ -58,4 +60,60 @@ Speed in frames per second at a constant rate factor of 25, and what each frame 
 | x264 slower | 11 | 25 | 25 | 61 | 15 | 44 |  |
 | go.264 | 2.0 | 2.0 | 4.7 | 4.6 | 2.4 | 2.4 | 6.2 MB, 50741 allocations |
 
-The clips are niklas (1280x720, 60 frames), crowd (640x360, 100 frames), sports (608x1080, 90 frames). They are not part of the repository.
+The clips are niklas (1280x720, 60 frames), crowd (640x360, 100 frames), sports (1080x608, 90 frames). They are not part of the repository.
+
+## H.265 decoding
+
+Frames per second. Streams are from x265: the preset medium at 8 bits, and `10` for 10 bits.
+
+| Stream | CPUs | notnil/vid | gen2brain/h265 | FFmpeg |
+|---|--:|--:|--:|--:|
+| niklas | 1 | 274 | 79 | 353 |
+| niklas | 4 | 653 | 235 | 759 |
+| crowd | 1 | 517 | 183 | 714 |
+| crowd | 4 | 1002 | 374 | 1020 |
+| sports1080 | 1 | 63 | 20 | 81 |
+| sports1080 | 4 | 212 | 72 | 251 |
+| sports1080-10 | 1 | 42 | 16 | 66 |
+| sports1080-10 | 4 | 145 | 59 | 204 |
+
+Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
+
+| Stream | notnil/vid | gen2brain/h265 |
+|---|--:|--:|
+| niklas | 14 MB, 1203 | 55 MB, 117509 |
+| crowd | 5 MB, 1772 | 44 MB, 38542 |
+| sports1080 | 34 MB, 1637 | 151 MB, 884669 |
+| sports1080-10 | 55 MB, 1637 | 132 MB, 7285 |
+
+## H.265 encoding
+
+How much larger files are than those of x265 with the preset medium, on average at equal quality (BD rate over the constant rate factors 22 to 37). x265 runs with `-tune ssim`. Less is better. gen2brain/h265 makes key frames only, here with sample adaptive offsets and one quantizer for all blocks, which favors PSNR. For it there is a line for this library with key frames only as well. Eyevinn/hi265 is missing, as it decodes and encodes only parts of the format.
+
+| Encoder | niklas PSNR | niklas SSIM | crowd PSNR | crowd SSIM | sports PSNR | sports SSIM |
+|---|--:|--:|--:|--:|--:|--:|
+| effort 1 | **+67.5%** | **+75.2%** | **+38.7%** | **+28.9%** | **+28.1%** | **+26.8%** |
+| effort 3 | **+27.2%** | **+27.0%** | **+15.5%** | **+7.8%** | **+5.1%** | **+1.3%** |
+| effort 5 | **+12.6%** | **+8.8%** | **+4.3%** | **+0.6%** | -4.1% | -7.0% |
+| effort 7 | **+8.0%** | **+3.9%** | -0.3% | -4.0% | -6.3% | -10.4% |
+| effort 9 | **+6.6%** | **+2.8%** | -1.8% | -5.7% | -7.3% | -10.9% |
+| x265 superfast | +21.0% | +31.7% | +5.9% | +11.7% | +6.5% | +16.5% |
+| x265 medium | 0 | 0 | 0 | 0 | 0 | 0 |
+| x265 slower | -20.1% | -17.1% | -19.6% | -12.1% | -20.7% | -17.1% |
+| effort 5, key frames | **+369.2%** | **+392.3%** | **+312.4%** | **+348.2%** | **+70.6%** | **+72.3%** |
+| gen2brain/h265 | +339.0% | +447.4% | +256.0% | +381.9% | +56.2% | +79.2% |
+
+Speed in frames per second at a constant rate factor of 28, and what each frame allocates on 4 CPUs.
+
+| Encoder | niklas, 1 CPU | niklas, 4 CPUs | crowd, 1 CPU | crowd, 4 CPUs | sports, 1 CPU | sports, 4 CPUs | Memory per frame |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| effort 1 | 25.2 | 92.9 | 70.0 | 251.6 | 21.4 | 82.0 | 1.5 MB, 111 allocations |
+| effort 3 | 16.7 | 63.6 | 36.9 | 129.7 | 9.4 | 36.9 | 2.0 MB, 126 allocations |
+| effort 5 | 11.9 | 46.1 | 24.9 | 67.9 | 6.6 | 25.8 | 2.6 MB, 140 allocations |
+| effort 7 | 5.8 | 22.6 | 11.7 | 30.8 | 2.8 | 11.1 | 3.0 MB, 148 allocations |
+| effort 9 | 3.1 | 11.8 | 5.6 | 14.4 | 1.3 | 5.2 | 3.1 MB, 151 allocations |
+| x265 superfast | 29 | 103 | 81 | 243 | 20 | 72 |  |
+| x265 medium | 16 | 54 | 46 | 120 | 10 | 36 |  |
+| x265 slower | 1 | 5 | 3 | 8 | 1 | 3 |  |
+| effort 5, key frames | 5.1 | 19.8 | 8.9 | 34.9 | 4.6 | 18.2 | 2.5 MB, 127 allocations |
+| gen2brain/h265 | 1.3 | 3.7 | 2.5 | 6.1 | 1.2 | 3.5 | 2.7 MB, 13973 allocations |
