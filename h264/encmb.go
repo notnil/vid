@@ -9,10 +9,9 @@ type tuning struct {
 	half, quarter int  // steps of the refinement
 	small         bool // partitions below 16x16
 	rate          int  // 0: compare sums of differences; 1: code the best two; 2: code all likely ones
-	trellis       bool // choose levels by rate and distortion
+	trellis       int  // choose levels by rate and distortion: 1: for the best choice; 2: for all
 	bframes       int
 	ahead         int // frames that the lookahead sees
-	both          int // refinement of blocks with two references
 }
 
 // trial is a macroblock that is coded to see what it takes.
@@ -47,10 +46,7 @@ type encWorker struct {
 	trials     [2]trial
 	best, next *trial
 
-	inter    choice // best without a residual
-	interC   int32
 	direct   inferred
-	skipOK   bool
 	predY    [256]uint8
 	predC    [128]uint8
 	predC2   [128]uint8
@@ -65,8 +61,26 @@ type encWorker struct {
 	left     [16]uint8
 	scratch  mbInfo
 
-	hint     []mv // vectors that the lookahead found, for each list
-	bitCount int
+	work      blocks
+	trellisOn bool
+
+	hint []mv // vectors that the lookahead found, for each list
+}
+
+// blocks has room for transforms. It is not on the stack because the kernels
+// are called through pointers, which makes their arguments escape.
+type blocks struct {
+	src4      strip
+	src8      rows
+	pred4     [3]strip
+	pred8     [5]rows
+	c4, back4 [64]int16
+	back8     [128]int16
+	satd      [4]int32
+	c, lev    [256]int16
+	cC, levC  [2][64]int16
+	in        [64]int16
+	factor    [64]uint16
 }
 
 const canvasAt = 32 + 8 // the first sample in the canvas
@@ -75,6 +89,7 @@ func newEncWorker(t *tuning) *encWorker {
 	x := &encWorker{tune: t, k: newEncKernels(), rec: new(recon[uint8])}
 	x.best, x.next = &x.trials[0], &x.trials[1]
 	x.count.counting = true
+	x.trellisOn = t.trellis == 2
 	return x
 }
 
@@ -124,12 +139,13 @@ func (x *encWorker) codeLuma(t *trial, pred *[256]uint8) {
 		x.codeLuma16(t, pred)
 		return
 	}
-	thin := list == 1 && !x.tune.trellis
+	thin := list == 1 && !x.trellisOn
 	total := 0
 	if t.kind&mbT8 != 0 {
 		for y := range 2 {
 			x.k.forward8(&x.coef, (*rows)(x.srcY[128*y:]), (*rows)(pred[128*y:]))
-			var lev [128]int16
+			lev := &x.work.back8
+			*lev = [128]int16{}
 			any := false
 			for b := range 2 {
 				n := 64 * (2*y + b)
@@ -150,19 +166,19 @@ func (x *encWorker) codeLuma(t *trial, pred *[256]uint8) {
 				t.nz |= 0x33 << (8*y + 2*b)
 			}
 			if any {
-				x.k.scale8(&x.coefBack, &lev, x.mbQP)
+				x.k.scale8(&x.coefBack, lev, x.mbQP)
 				x.k.inverse8((*rows)(t.y[128*y:]), &x.coefBack)
 			}
 		}
 	} else {
-		var lev [4][64]int16
+		all := &x.work.lev
 		var score [4]int
+		c := &x.work.c4
 		for y := range 4 {
-			var c [64]int16
-			x.k.forward4(&c, (*strip)(x.srcY[64*y:]), (*strip)(pred[64*y:]))
+			x.k.forward4(c, (*strip)(x.srcY[64*y:]), (*strip)(pred[64*y:]))
 			for b := range 4 {
 				z := 4*y + b
-				l := (*[16]int16)(lev[y][16*b:])
+				l := (*[16]int16)(all[64*y+16*b:])
 				level := t.levels.luma[16*int(zorder[z]):][:16]
 				if !x.quant4(l, (*[16]int16)(c[16*b:]), (*[16]int16)(level), list, 2) {
 					continue
@@ -196,7 +212,7 @@ func (x *encWorker) codeLuma(t *trial, pred *[256]uint8) {
 			c := (*[64]int16)(x.coefBack[:])
 			for b := range 4 {
 				if n>>b&1 != 0 {
-					x.k.scale((*[16]int16)(c[16*b:]), (*[16]int16)(lev[y][16*b:]), &x.q.back4)
+					x.k.scale((*[16]int16)(c[16*b:]), (*[16]int16)(all[64*y+16*b:]), &x.q.back4)
 				} else {
 					*(*[16]int16)(c[16*b:]) = [16]int16{}
 				}
@@ -214,7 +230,7 @@ func (x *encWorker) codeLuma(t *trial, pred *[256]uint8) {
 // quant4 quantizes a block. Level gets the coefficients in the order of the
 // scan, out in the order of memory.
 func (x *encWorker) quant4(out, c, level *[16]int16, list, cat int) bool {
-	if x.tune.trellis {
+	if x.trellisOn {
 		return x.trellis4(out, c, level, list, cat)
 	}
 	if !x.k.quant(out, c, &x.q.factor4, &x.q.bias4[list]) {
@@ -227,7 +243,7 @@ func (x *encWorker) quant4(out, c, level *[16]int16, list, cat int) bool {
 }
 
 func (x *encWorker) quant8(out, c, level *[64]int16, list int) bool {
-	if x.tune.trellis {
+	if x.trellisOn {
 		return x.trellis8(out, c, level, list)
 	}
 	any := false
@@ -255,7 +271,7 @@ func (x *encWorker) quantDC(v int32, list int) int16 {
 }
 
 func (x *encWorker) codeLuma16(t *trial, pred *[256]uint8) {
-	var c, lev [256]int16
+	c, lev := &x.work.c, &x.work.lev
 	var dc [16]int32
 	for y := range 4 {
 		s := (*[64]int16)(c[64*y:])
@@ -311,8 +327,8 @@ func (x *encWorker) codeChroma(t *trial, pred *[128]uint8) {
 	list := flag(t.kind&mbInter != 0)
 	luma := x.q
 	x.q = &quantizers[chromaQP(x.mbQP, x.s.pps.chromaQP[0], 8)]
-	var c, lev [2][64]int16
 	var dc [2][4]int32
+	c, lev := &x.work.cC, &x.work.levC
 	for y := range 2 {
 		x.k.forward4(&c[y], (*strip)(x.srcC[64*y:]), (*strip)(pred[64*y:]))
 		for b := range 4 {
@@ -320,7 +336,7 @@ func (x *encWorker) codeChroma(t *trial, pred *[128]uint8) {
 			c[y][16*b] = 0
 		}
 	}
-	thin := list == 1 && !x.tune.trellis
+	thin := list == 1 && !x.trellisOn
 	score := 0
 	for y := range 2 {
 		for b := range 4 {
@@ -412,6 +428,39 @@ func (x *encWorker) keep(t *trial) {
 	if x.best.cost > t.cost {
 		x.best, x.next = t, x.best
 	}
+}
+
+// refineBest codes the best choice again, this time with the levels chosen by rate
+// and distortion.
+func (x *encWorker) refineBest() {
+	b := x.best
+	if x.tune.trellis != 1 || b.kind&mbSkip != 0 || b.cbp == 0 && b.dc == 0 {
+		return
+	}
+	x.trellisOn = true
+	t := x.next
+	t.choice = b.choice
+	switch {
+	case b.kind&mbI16 != 0:
+		x.predict16(&x.predY, b.mode16)
+		x.codeLuma(t, &x.predY)
+	case b.kind&mbI8 != 0:
+		x.codeIntra8(t, 1<<30)
+	case b.kind&mbI4 != 0:
+		x.codeIntra4(t, 1<<30)
+	default:
+		x.predictChoice(&t.choice, &x.predY, &x.predC)
+		x.codeLuma(t, &x.predY)
+		if t.cbp&15 == 0 {
+			t.kind &^= mbT8
+		}
+	}
+	if b.kind&mbInter == 0 {
+		x.predictC(&x.predC, b.modeC)
+	}
+	x.codeChroma(t, &x.predC)
+	x.finish(t)
+	x.trellisOn = false
 }
 
 // tryInter codes a macroblock with the motion of c.
@@ -543,10 +592,10 @@ func (x *encWorker) skipChoice() (c choice) {
 // onlyNoise reports if nothing would be left of the difference between the
 // source and the prediction after quantization.
 func (x *encWorker) onlyNoise(y *[256]uint8, uv *[128]uint8) bool {
-	var c, l [64]int16
+	c, l := &x.work.c4, &x.work.back4
 	total := 0
 	for i := range 4 {
-		x.k.forward4(&c, (*strip)(x.srcY[64*i:]), (*strip)(y[64*i:]))
+		x.k.forward4(c, (*strip)(x.srcY[64*i:]), (*strip)(y[64*i:]))
 		for b := range 4 {
 			o := (*[16]int16)(l[16*b:])
 			if x.k.quant(o, (*[16]int16)(c[16*b:]), &x.q.factor4, &x.q.bias4[1]) {
@@ -563,7 +612,7 @@ func (x *encWorker) onlyNoise(y *[256]uint8, uv *[128]uint8) bool {
 	q := &quantizers[chromaQP(x.mbQP, x.s.pps.chromaQP[0], 8)]
 	var dc [2][4]int32
 	for i := range 2 {
-		x.k.forward4(&c, (*strip)(x.srcC[64*i:]), (*strip)(uv[64*i:]))
+		x.k.forward4(c, (*strip)(x.srcC[64*i:]), (*strip)(uv[64*i:]))
 		for b := range 4 {
 			dc[b>>1][2*i+b&1] = int32(c[16*b])
 			c[16*b] = 0

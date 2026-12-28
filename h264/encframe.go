@@ -159,7 +159,6 @@ type source struct {
 	kind  int
 	idr   bool
 	refer bool // other frames refer to this one
-	qp    float64
 }
 
 // Sources keep luma as is, padded to whole macroblocks. Chroma has rows of

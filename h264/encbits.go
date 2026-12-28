@@ -5,7 +5,6 @@ import "math/bits"
 // bitWriter writes the headers.
 type bitWriter struct {
 	b    []byte
-	v    uint64
 	free int // bits of the last byte that are not used
 }
 

@@ -206,6 +206,9 @@ func parseSPS(b []byte) (id int, s *sps, err error) {
 		if s.depth[0]|s.depth[1] < 0 || s.depth[0] > 14 || s.depth[1] > 14 {
 			return 0, nil, broken("samples of %d and %d bits", s.depth[0], s.depth[1])
 		}
+		if s.chroma == 0 {
+			s.depth[1] = s.depth[0]
+		}
 		s.bypass = r.flag()
 		if s.matrices = r.flag(); s.matrices {
 			var back4 [2][16]uint8

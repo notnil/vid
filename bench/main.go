@@ -5,15 +5,18 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"image"
 	"io"
 	"log"
 	"os"
+	"runtime"
 	"runtime/pprof"
 	"time"
 
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/y4m"
+	go264 "github.com/oops1/go.264"
 )
 
 func main() {
@@ -23,6 +26,7 @@ func main() {
 	rate := flag.Int("b", 0, "bits per second")
 	limit := flag.Int("n", 1<<30, "frames")
 	low := flag.Bool("low", false, "low latency")
+	lib := flag.String("lib", "vid", "vid, oops1, or oops1-best")
 	prof := flag.String("prof", "", "CPU profile")
 	flag.Parse()
 	in, err := os.Open(flag.Arg(0))
@@ -54,6 +58,8 @@ func main() {
 		f, _ := os.Create(*prof)
 		pprof.StartCPUProfile(f)
 	}
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
 	var out []byte
 	begin := time.Now()
 	add := func(p []vid.Packet, err error) {
@@ -64,10 +70,14 @@ func main() {
 			out = append(out, p.Data...)
 		}
 	}
-	for _, f := range frames {
-		add(e.Encode(f))
+	if *lib != "vid" {
+		out = oops1(frames, h, *q, *rate, *lib == "oops1-best")
+	} else {
+		for _, f := range frames {
+			add(e.Encode(f))
+		}
+		add(e.Flush())
 	}
-	add(e.Flush())
 	t := time.Since(begin)
 	if *prof != "" {
 		pprof.StopCPUProfile()
@@ -76,5 +86,37 @@ func main() {
 		log.Fatal(err)
 	}
 	fps := float64(h.RateNum) / float64(h.RateDen)
-	fmt.Printf("%.1f fps %.1f kbps ", float64(len(frames))/t.Seconds(), float64(8*len(out))*fps/float64(len(frames))/1000)
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	fmt.Printf("%.1f fps %.1f kbps %d allocs %d bytes\n", float64(len(frames))/t.Seconds(), float64(8*len(out))*fps/float64(len(frames))/1000,
+		(m.Mallocs-before.Mallocs)/uint64(len(frames)), (m.TotalAlloc-before.TotalAlloc)/uint64(len(frames)))
+}
+
+// oops1 encodes with github.com/oops1/go.264, with its defaults or with all
+// that it has to make files smaller.
+func oops1(frames []*vid.Frame, h y4m.Header, q, rate int, best bool) []byte {
+	c := go264.EncoderConfig{Width: h.Width, Height: h.Height, FPSNum: h.RateNum, FPSDen: h.RateDen, GOPSize: 250,
+		QP: q, BitrateKbps: rate / 1000, CABAC: true, Transform8x8: true, ForceSoftware: true}
+	if best {
+		c.BFrames, c.RefFrames, c.Trellis, c.ModeDecision = 2, 2, true, go264.ModeDecisionExhaustive
+		c.AQMode = go264.AQVariance
+	}
+	e, err := go264.NewEncoder(c)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var out []byte
+	for _, f := range frames {
+		m := f.Image.(*image.YCbCr)
+		p, err := e.EncodeFrame(&go264.Frame{Y: m.Y, Cb: m.Cb, Cr: m.Cr, StrideY: m.YStride, StrideC: m.CStride, Width: h.Width, Height: h.Height}, nil, nil)
+		if err != nil {
+			log.Fatal(err)
+		}
+		out = append(out, p...)
+	}
+	p, err := e.Flush()
+	if err != nil {
+		log.Fatal(err)
+	}
+	return append(out, p...)
 }

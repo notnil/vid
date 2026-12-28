@@ -246,14 +246,14 @@ func (x *encWorker) predictBoth(y *[256]uint8, c *[128]uint8, p part, lists uint
 		x.predictLuma(&x.twoY[l], x.refs[l][refs[l]], p, v[l])
 		x.predictChroma(&x.twoC[l], x.refs[l][refs[l]], p, v[l])
 	}
-	var m rows
+	m := &x.work.src8
 	for j := p.y; j < p.y+p.h; j++ {
-		x.k.average(&m, x.twoY[0][128*j:], 16, x.twoY[1][128*j:], 16)
-		copyPart((*rows)(y[128*j:]), &m, 0, 8, 8*p.x, 8*p.w)
+		x.k.average(m, x.twoY[0][128*j:], 16, x.twoY[1][128*j:], 16)
+		copyPart((*rows)(y[128*j:]), m, 0, 8, 8*p.x, 8*p.w)
 	}
-	x.k.average(&m, x.twoC[0][:], 16, x.twoC[1][:], 16)
-	copyPart(c, &m, 4*p.y, 4*p.h, 4*p.x, 4*p.w)
-	copyPart(c, &m, 4*p.y, 4*p.h, 8+4*p.x, 4*p.w)
+	x.k.average(m, x.twoC[0][:], 16, x.twoC[1][:], 16)
+	copyPart(c, m, 4*p.y, 4*p.h, 4*p.x, 4*p.w)
+	copyPart(c, m, 4*p.y, 4*p.h, 8+4*p.x, 4*p.w)
 }
 
 // copyPart copies w columns of n rows. The width is 4, 8 or 16.

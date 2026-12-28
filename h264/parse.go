@@ -119,7 +119,9 @@ func (w *worker) decodeSlice(s *slice) bool {
 			w.mby += i
 			w.xy = w.mby*w.mbw + w.mbx
 			if w.owner[w.xy] != 0 {
-				return false // decoded before
+				// Decoded before, and other pictures may use it already.
+				w.intact = true
+				return false
 			}
 			if w.mbaff && i == 0 {
 				w.inferField()
@@ -215,6 +217,7 @@ func (w *worker) decodeSlice(s *slice) bool {
 		}
 		w.reach(addr)
 		if addr >= mbs {
+			w.intact = true
 			return false // there should have been an end
 		}
 	}

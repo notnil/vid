@@ -25,7 +25,7 @@ func ours(b *testing.B, data []byte) int {
 		p, err := r.Next()
 		var f []*vid.Frame
 		if err == io.EOF {
-			f, err = d.Flush()
+			f, _ = d.Flush()
 			n += len(f)
 			return n
 		}
@@ -55,7 +55,7 @@ func gen2brain(b *testing.B, data []byte) int {
 	return n + len(d.Flush())
 }
 
-func oops1(b *testing.B, data []byte) int {
+func oops1Decode(b *testing.B, data []byte) int {
 	d := go264.NewDecoderWithConfig(go264.DecoderConfig{ForceSoftware: true})
 	defer d.Close()
 	n := 0
@@ -78,26 +78,19 @@ func oops1(b *testing.B, data []byte) int {
 	return n + len(f)
 }
 
+// thesyncim takes the whole stream at once, as it does not keep its state
+// between packets with start codes.
 func thesyncim(b *testing.B, data []byte) int {
 	d := goh264.NewDecoder()
-	n := 0
-	r, _ := h264.NewReader(bytes.NewReader(data))
-	for {
-		p, err := r.Next()
-		if err == io.EOF {
-			break
-		}
-		f, err := d.DecodeAnnexBFrames(p.Data)
-		if err != nil {
-			b.Fatal(err)
-		}
-		n += len(f)
-	}
-	f, err := d.FlushDelayedFrames()
+	f, err := d.DecodeAnnexBFrames(data)
 	if err != nil {
 		b.Fatal(err)
 	}
-	return n + len(f)
+	more, err := d.FlushDelayedFrames()
+	if err != nil {
+		b.Fatal(err)
+	}
+	return len(f) + len(more)
 }
 
 func BenchmarkH264Decode(b *testing.B) {
@@ -108,7 +101,7 @@ func BenchmarkH264Decode(b *testing.B) {
 	for _, l := range []struct {
 		name string
 		f    func(*testing.B, []byte) int
-	}{{"notnil", ours}, {"gen2brain", gen2brain}, {"oops1", oops1}, {"thesyncim", thesyncim}} {
+	}{{"notnil", ours}, {"gen2brain", gen2brain}, {"oops1", oops1Decode}, {"thesyncim", thesyncim}} {
 		b.Run(l.name, func(b *testing.B) {
 			b.ReportAllocs()
 			n := 0

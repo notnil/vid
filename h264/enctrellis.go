@@ -189,8 +189,7 @@ func (x *encWorker) trellis4(out, c, level *[16]int16, list, cat int) bool {
 	if !x.k.quant(out, c, &q.factor4, &q.half4) {
 		return false
 	}
-	var in [16]int16
-	var factor [16]uint16
+	in, factor := (*[16]int16)(x.work.in[:]), (*[16]uint16)(x.work.factor[:])
 	for i, s := range &scans4[0] {
 		in[i], factor[i] = c[s&15], q.factor4[s&15]
 	}
@@ -220,8 +219,7 @@ func (x *encWorker) trellis8(out, c, level *[64]int16, list int) bool {
 	if !any {
 		return false
 	}
-	var in [64]int16
-	var factor [64]uint16
+	in, factor := &x.work.in, &x.work.factor
 	for i, s := range &scans8[0] {
 		in[i], factor[i] = c[s&63], q.factor8[s&63]
 	}

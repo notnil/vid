@@ -183,6 +183,7 @@ func (x *encWorker) codeIntra4(t *trial, limit int32) (int32, bool) {
 	total := x.price(16)
 	c := &x.canvas
 	e := &x.edge
+	src, pred, co, back, s := &x.work.src4, &x.work.pred4, &x.work.c4, &x.work.back4, &x.work.satd
 	for i := range 16 {
 		z := int(zorder[i])
 		bx, by := z&3, z>>2
@@ -210,7 +211,6 @@ func (x *encWorker) codeIntra4(t *trial, limit int32) (int32, bool) {
 			e[4] = c[o-33]
 		}
 		// The source four times, for as many modes at once.
-		var src strip
 		for y := range 4 {
 			v := *(*[4]uint8)(x.srcY[16*(4*by+y)+4*bx:])
 			r := (*[16]uint8)(src[16*y:])
@@ -222,14 +222,12 @@ func (x *encWorker) codeIntra4(t *trial, limit int32) (int32, bool) {
 			likely = 2
 		}
 		list, n := modesFor(left, up)
-		var pred [3]strip
 		for j, m := range list[:n] {
 			predict4(pred[j>>2][4*(j&3):], 16, e, int(m), left, up, 8)
 		}
 		best, cost := 0, int32(1<<30)
 		for j := 0; j < n; j += 4 {
-			var s [4]int32
-			x.k.satd4(&src, &pred[j>>2], &s)
+			x.k.satd4(src, &pred[j>>2], s)
 			for u := range min(4, n-j) {
 				v := s[u] + other
 				if int(list[j+u]) == likely {
@@ -246,14 +244,14 @@ func (x *encWorker) codeIntra4(t *trial, limit int32) (int32, bool) {
 		t.modes[z] = int8(list[best])
 		x.modes[k] = int8(list[best])
 		p := &pred[best>>2]
-		var co, back [64]int16
+		*back = [64]int16{}
 		b := best & 3
-		x.k.forward4(&co, &src, p)
+		x.k.forward4(co, src, p)
 		if x.quant4((*[16]int16)(back[16*b:]), (*[16]int16)(co[16*b:]), (*[16]int16)(t.levels.luma[16*i:]), 0, 2) {
 			t.nz |= 1 << z
 			t.cbp |= 1 << (i >> 2)
 			x.k.scale((*[16]int16)(back[16*b:]), (*[16]int16)(back[16*b:]), &x.q.back4)
-			x.k.inverse4(p, &back)
+			x.k.inverse4(p, back)
 		}
 		for y := range 4 {
 			*(*[4]uint8)(c[o+32*y:]) = *(*[4]uint8)(p[16*y+4*b:])
@@ -284,6 +282,7 @@ func (x *encWorker) codeIntra8(t *trial, limit int32) (int32, bool) {
 	same, other := x.modeCosts()
 	total := x.price(4)
 	c := &x.canvas
+	src, pred, back := &x.work.src8, &x.work.pred8, &x.work.back8
 	for i := range 4 {
 		bx, by := i&1, i>>1
 		o := canvasAt + 256*by + 8*bx
@@ -312,7 +311,6 @@ func (x *encWorker) codeIntra8(t *trial, limit int32) (int32, bool) {
 			}
 		}
 		filterEdge(&f, &e, left, up, corner)
-		var src rows
 		for y := range 8 {
 			v := *(*[8]uint8)(x.srcY[16*(8*by+y)+8*bx:])
 			*(*[8]uint8)(src[16*y:]), *(*[8]uint8)(src[16*y+8:]) = v, v
@@ -323,13 +321,12 @@ func (x *encWorker) codeIntra8(t *trial, limit int32) (int32, bool) {
 			likely = 2
 		}
 		list, n := modesFor(left, up)
-		var pred [5]rows
 		for j, m := range list[:n] {
 			predict8(pred[j>>1][8*(j&1):], 16, &f, int(m), left, up, 8)
 		}
 		best, cost := 0, int32(1<<30)
 		for j := 0; j < n; j += 2 {
-			a, b := x.k.satd8(&src, &pred[j>>1])
+			a, b := x.k.satd8(src, &pred[j>>1])
 			for u, s := range [2]int32{a, b} {
 				if j+u >= n {
 					break
@@ -353,13 +350,13 @@ func (x *encWorker) codeIntra8(t *trial, limit int32) (int32, bool) {
 			x.modes[k+8*y], x.modes[k+8*y+1] = m, m
 		}
 		p := &pred[best>>1]
-		var back [128]int16
+		*back = [128]int16{}
 		b := best & 1
-		x.k.forward8(&x.coef, &src, p)
+		x.k.forward8(&x.coef, src, p)
 		if x.quant8((*[64]int16)(back[64*b:]), (*[64]int16)(x.coef[64*b:]), (*[64]int16)(t.levels.luma[64*i:]), 0) {
 			t.nz |= 0x33 << (8*by + 2*bx)
 			t.cbp |= 1 << i
-			x.k.scale8(&x.coefBack, &back, x.mbQP)
+			x.k.scale8(&x.coefBack, back, x.mbQP)
 			x.k.inverse8(p, &x.coefBack)
 		}
 		for y := range 8 {

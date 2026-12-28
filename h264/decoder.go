@@ -405,14 +405,13 @@ func (d *Decoder) endField() {
 	if d.reset {
 		d.flushOutput()
 		// The picture becomes the start of the count, as if it were an IDR.
-		low := p.partOrder(s.part())
 		if s.field {
 			p.poc = [2]int32{}
 			if !second {
 				d.order.lsb = 0
 			}
 		} else {
-			low = min(p.poc[0], p.poc[1])
+			low := min(p.poc[0], p.poc[1])
 			p.poc[0] -= low
 			p.poc[1] -= low
 		}
@@ -554,6 +553,13 @@ func (w *worker) decode(p *picture) {
 		}
 	}
 	w.damage = false
+	if !inOrder(p.slices[0]) || !inOrder(p.slices[1]) {
+		// Broken streams may predict from samples that do not exist yet.
+		for i := range 3 {
+			clear(p.p8[i])
+			clear(p.p16[i])
+		}
+	}
 	order := [2]int{0, 1}
 	if len(p.slices[0]) == 0 || len(p.slices[1]) > 0 && p.slices[1][0].number == 1 {
 		order = [2]int{1, 0}
@@ -585,6 +591,16 @@ func (w *worker) decode(p *picture) {
 	p.release()
 }
 
+// inOrder reports if the slices of a frame or field follow each other.
+func inOrder(list []*slice) bool {
+	for i, s := range list {
+		if s.pps.groups != nil || i > 0 && s.first <= list[i-1].first {
+			return false
+		}
+	}
+	return true
+}
+
 // decodeSlices decodes the slices of a frame or field.
 func (w *worker) decodeSlices(list []*slice) {
 	first := list[0]
@@ -594,10 +610,7 @@ func (w *worker) decodeSlices(list []*slice) {
 	if first.field || w.mbaff {
 		w.total /= 2
 	}
-	w.inOrder = first.pps.groups == nil
-	for i := 1; i < len(list); i++ {
-		w.inOrder = w.inOrder && list[i].first > list[i-1].first && list[i].pps.groups == nil
-	}
+	w.inOrder = inOrder(list)
 	w.reached, w.rows = 0, 0
 	for _, s := range list {
 		start := s.first
@@ -615,6 +628,10 @@ func (w *worker) decodeSlices(list []*slice) {
 				w.dirty = false
 			}
 			w.coded = [3]uint16{}
+			if w.intact {
+				w.intact = false
+				continue
+			}
 			// The macroblock that failed is not complete.
 			w.owner[w.xy] = 0
 			if w.mbaff && w.mby&1 == 1 {

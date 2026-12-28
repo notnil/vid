@@ -14,7 +14,7 @@ const (
 	offsetBRef    = 1.0 // for the ones that others refer to
 	treeStrength  = 1.8
 	rateLag       = 8 // frames until the size of one has an effect
-	rateTolerance = 2 // seconds of video that the size may be off by
+	rateTolerance = 3 // seconds of video that the size may be off by
 )
 
 // rateControl chooses the quantizers. For a bitrate it keeps the constant rate
@@ -90,7 +90,7 @@ func (r *rateControl) adapt(e *Encoder, j *job) {
 	}
 	r.jobs = append(r.jobs, j)
 	step := r.work / (want * (float64(r.count) + r.guess))
-	buffer := rateTolerance * r.rate * max(1, math.Sqrt(float64(r.count)*frame))
+	buffer := rateTolerance * r.rate
 	step *= min(max(1+(r.bits-want*float64(r.count))/buffer, 0.5), 2)
 	base := 6 * math.Log2(step)
 	if !start {

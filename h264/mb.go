@@ -104,9 +104,10 @@ type worker struct {
 
 	// Residual, transposed. Bits of coded are blocks in stream order that
 	// have more than the DC coefficient.
-	coefs [3 * 256]int32
-	coded [3]uint16
-	dirty bool
+	coefs  [3 * 256]int32
+	coded  [3]uint16
+	intact bool // the slice failed, but its last macroblock is complete
+	dirty  bool
 
 	implicit bool
 	rec      reconstructor

@@ -1,0 +1,102 @@
+# vid
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/notnil/vid.svg)](https://pkg.go.dev/github.com/notnil/vid)
+[![test](https://github.com/notnil/vid/actions/workflows/test.yml/badge.svg)](https://github.com/notnil/vid/actions/workflows/test.yml)
+
+Video encoders, decoders and containers for Go, in pure Go: no cgo and no
+dependencies outside the standard library.
+
+| Package | Reads | Writes | Not supported |
+|---|---|---|---|
+| `h264` | Baseline to High 4:4:4 Predictive, 8 to 14 bits, interlaced, lossless | High profile, 4:2:0, 8 bits, progressive | reading SP and SI slices, separate color planes, scalable and multiview layers |
+| `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
+| `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
+
+H.265, VP8, VP9, AV1 and WebM are planned.
+
+## Install
+
+```
+go get github.com/notnil/vid
+```
+
+This needs Go 1.27 or later. Build with `GOEXPERIMENT=simd` for full speed on
+x86-64 processors with AVX2. Everything else runs the plain Go code, as does the
+build tag `nosimd`. The output is the same either way.
+
+## Decode
+
+Import the packages for the containers and codecs you want, and `vid.Open` finds
+the right ones:
+
+```go
+import (
+	"github.com/notnil/vid"
+	_ "github.com/notnil/vid/h264"
+	_ "github.com/notnil/vid/mp4"
+)
+
+r, err := vid.Open(file)
+if err != nil {
+	return err
+}
+for {
+	f, err := r.Next()
+	if err == io.EOF {
+		break
+	}
+	if err != nil {
+		return err
+	}
+	show(f.Image, f.PTS) // f.Image is an image.Image
+	f.Release()          // lets the decoder use the memory again
+}
+```
+
+Frames are `*image.YCbCr`, `*image.Gray`, or `*vid.YCbCr16` for more than eight
+bits. `Release` is optional, but without it every frame is new memory.
+
+## Encode
+
+```go
+enc, err := h264.NewEncoder(h264.EncoderOptions{Width: 1280, Height: 720, RateNum: 30, RateDen: 1})
+if err != nil {
+	return err
+}
+out, err := mp4.NewWriter(file, enc.Stream())
+```
+
+Then pass each frame to `enc.Encode` and write the packets that it returns. At
+the end, do the same with those of `enc.Flush`, and close the writer. The
+[example](example_test.go) has all of it.
+
+- `Quality` is a constant rate factor from 1 to 51. The default is 23.
+- `Bitrate` aims for an average size instead.
+- `Effort` goes from 1, the fastest, to 9, the smallest files. The default is 5.
+- `LowLatency` returns the packet of each frame at once, for live video.
+
+The output does not depend on the number of CPUs.
+
+## Speed
+
+[BENCHMARKS.md](BENCHMARKS.md) compares the codecs with the other pure Go
+packages and with FFmpeg and x264. SUMMARY
+
+## Tests
+
+- The decoder's output is identical to FFmpeg's for 225 of the 230 conformance
+  streams of ITU-T H.264.1. Of the other five, three have slice groups (FMO),
+  which FFmpeg does not decode, so that only their completeness is checked, and
+  two have SP slices, which this package does not support.
+- FFmpeg decodes the encoder's output to exactly the pictures that the encoder
+  has, at every effort.
+- Every decoder and demuxer is fuzzed, and so is the encoder.
+
+To run the conformance test, set `H264_STREAMS` to a copy of
+[these streams](https://github.com/traffaillac/h264-conformance-bitstreams).
+
+## License
+
+Apache 2.0; see [LICENSE](LICENSE), and [THIRD_PARTY](THIRD_PARTY) for tables that come
+from other projects. H.264 is covered by patents in some countries, and this
+license does not include any rights to them.

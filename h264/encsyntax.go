@@ -36,7 +36,6 @@ type inferred struct {
 	lists [4]uint8
 	refs  [2]int8
 	mvs   [2][4]mv
-	ok    bool
 }
 
 // setDirect puts the motion of direct prediction for block i in the caches.

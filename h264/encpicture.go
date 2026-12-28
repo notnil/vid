@@ -111,6 +111,7 @@ func (x *encWorker) macroblock() {
 	x.best.cost = 1 << 62
 	if x.s.kind == sliceI {
 		x.tryIntra(1<<30, 1<<30)
+		x.refineBest()
 		x.emit()
 		return
 	}
@@ -147,6 +148,7 @@ func (x *encWorker) macroblock() {
 		x.tryInter(&f.choice)
 	}
 	x.tryIntra(limit, limit+limit>>2)
+	x.refineBest()
 	x.emit()
 }
 

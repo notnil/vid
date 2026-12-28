@@ -57,9 +57,8 @@ type picture struct {
 	damaged      atomic.Bool
 	pts, dur     time.Duration
 
-	slices  [2][]*slice
-	started bool
-	done    chan struct{}
+	slices [2][]*slice
+	done   chan struct{}
 
 	users    atomic.Int32
 	progress atomic.Int32

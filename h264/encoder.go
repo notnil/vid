@@ -57,11 +57,11 @@ var efforts = [10]tuning{
 	2: {refs: 1, span: 4, half: 1, quarter: 1, bframes: 3, ahead: 20},
 	3: {refs: 1, span: 6, half: 2, quarter: 2, small: true, bframes: 3, ahead: 25},
 	4: {refs: 2, span: 8, half: 2, quarter: 2, small: true, bframes: 3, ahead: 30},
-	5: {refs: 2, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: true, bframes: 3, ahead: 40},
-	6: {refs: 3, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: true, bframes: 3, ahead: 40},
-	7: {refs: 4, span: 12, half: 2, quarter: 3, small: true, rate: 2, trellis: true, bframes: 3, ahead: 50},
-	8: {refs: 6, span: 16, half: 3, quarter: 3, small: true, rate: 3, trellis: true, bframes: 5, ahead: 60},
-	9: {refs: 12, span: 24, half: 4, quarter: 4, small: true, rate: 4, trellis: true, bframes: 7, ahead: 60},
+	5: {refs: 2, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
+	6: {refs: 3, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
+	7: {refs: 4, span: 12, half: 2, quarter: 3, small: true, rate: 2, trellis: 2, bframes: 3, ahead: 50},
+	8: {refs: 6, span: 16, half: 3, quarter: 3, small: true, rate: 3, trellis: 2, bframes: 5, ahead: 60},
+	9: {refs: 12, span: 24, half: 4, quarter: 4, small: true, rate: 4, trellis: 2, bframes: 7, ahead: 60},
 }
 
 // Encoder is an H.264 encoder for the High profile with 4:2:0 color and eight

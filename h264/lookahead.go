@@ -379,6 +379,7 @@ func (l *lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
 	p := &pairCost{cost: costPool.Get(n), use: mem.Bytes.Get(n)}
 	a, b := &f.from[0][d0-1], &f.from[1][d1-1]
 	s := lowSearch{k: &l.k}
+	var m rows
 	for by := range f.h {
 		for bx := range f.w {
 			i := by*f.w + bx
@@ -390,7 +391,6 @@ func (l *lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
 				f.block(&s.src, bx, by)
 				p0, s0 := s.ref(&s.tmp, before, bx, by, int(a.mvs[i].x)/4, int(a.mvs[i].y)/4)
 				p1, s1 := s.ref(&s.tmp2, after, bx, by, int(b.mvs[i].x)/4, int(b.mvs[i].y)/4)
-				var m rows
 				l.k.average(&m, p0, s0, p1, s1)
 				v, _ := l.k.satd(&s.src, m[:], 16)
 				if v += 4; v < int32(c) {
