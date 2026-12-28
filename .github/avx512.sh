@@ -6,7 +6,7 @@ set -e
 export GOEXPERIMENT=simd GOARCH=amd64
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-for pkg in h264 mp4 y4m; do
+for pkg in h264 h265 mp4 y4m; do
 	go test -c -o "$dir/$pkg" "./$pkg"
 	go tool objdump -s 'notnil/vid' "$dir/$pkg"
 done | awk '/^TEXT/ { fn = $2 }

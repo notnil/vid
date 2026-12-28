@@ -338,10 +338,10 @@ func (r *recon[T]) offsetBlock(w *worker, c, col, row, a, n, st int, first, last
 		}
 	} else {
 		d := [4]int{1, st, st + 1, st - 1}[o.class&3]
-		offsets := [5]int16{o.offset[0], o.offset[1], 0, o.offset[2], o.offset[3]}
+		r.offsets = [5]int16{o.offset[0], o.offset[1], 0, o.offset[2], o.offset[3]}
 		for y := range n {
 			q := at + y*st
-			r.saoEdges(dst[y*stride:][:bw], src[q:], src[q-d:], src[q+d:], &offsets, int32(1)<<depth-1)
+			r.saoEdges(dst[y*stride:][:bw], src[q:], src[q-d:], src[q+d:], &r.offsets, int32(1)<<depth-1)
 		}
 		// Put back the samples whose neighbors are out of reach.
 		keep := func(x, y, w, h int) {

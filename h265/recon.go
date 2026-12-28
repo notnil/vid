@@ -33,6 +33,7 @@ type recon[T sample] struct {
 	beta, tc  [4]int32
 	above     [3][]T // the line before the next ones to offset, unchanged
 	buf       []T
+	offsets   [5]int16
 }
 
 const (

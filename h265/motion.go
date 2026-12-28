@@ -7,7 +7,7 @@ var bothUnused = [2]int8{-1, -1}
 // predictionUnit reads how a block is predicted and does it.
 func (w *worker) predictionUnit(x, y, pw, ph, part int, merged bool) bool {
 	h := w.s.header
-	var m motion
+	m := &w.unit
 	if merged {
 		idx := 0
 		if h.merge > 1 && w.bin(ctxMergeIdx) != 0 {
@@ -16,15 +16,15 @@ func (w *worker) predictionUnit(x, y, pw, ph, part int, merged bool) bool {
 				idx++
 			}
 		}
-		m = w.merge(x, y, pw, ph, part, idx)
+		*m = w.merge(x, y, pw, ph, part, idx)
 	} else {
-		m = w.vectors(x, y, pw, ph)
+		*m = w.vectors(x, y, pw, ph)
 	}
 	if int(m.ref[0]) >= h.refs[0] || int(m.ref[1]) >= h.refs[1] || m.ref == bothUnused {
 		return false
 	}
-	fill(w.motion, w.w4, x>>2, y>>2, pw>>2, ph>>2, m)
-	w.rec.inter(w, x, y, pw, ph, &m)
+	fill(w.motion, w.w4, x>>2, y>>2, pw>>2, ph>>2, *m)
+	w.rec.inter(w, x, y, pw, ph, m)
 	return true
 }
 

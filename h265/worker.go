@@ -78,6 +78,7 @@ type worker struct {
 	luma    [32 * 32]int32 // luma residual for cross component prediction
 	inputs  lanesBuf
 	merged  [5]motion
+	unit    motion // of the current prediction unit
 	noOwner header
 }
 
