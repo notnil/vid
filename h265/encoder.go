@@ -57,15 +57,15 @@ type EncoderOptions struct {
 // offsetAll brings sizes near the ones that other encoders have for the same
 // constant rate factor. The lookahead makes up for it, as it only lowers
 // quantizers.
-const offsetAll = 5.0
+const offsetAll = 7.5
 
 var efforts = [10]tuning{
-	1: {refs: 1, span: 2, half: 1, quarter: 1, merge: 2, bframes: 0, ahead: 10, step: 8, modes: 1, settle: 1},
-	2: {refs: 1, span: 4, half: 1, quarter: 1, merge: 2, bframes: 3, ahead: 20, step: 8, modes: 1, settle: 1},
-	3: {refs: 1, span: 6, half: 2, quarter: 1, merge: 3, bframes: 3, ahead: 25, step: 4, modes: 1, settle: 1, offsets: 1},
-	4: {refs: 2, span: 6, half: 2, quarter: 2, merge: 3, bframes: 3, ahead: 30, step: 4, modes: 1, settle: 1, offsets: 1},
-	5: {refs: 2, span: 8, half: 2, quarter: 2, merge: 3, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 0.5, offsets: 2},
-	6: {refs: 3, span: 8, half: 2, quarter: 2, merge: 4, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 0.1, offsets: 2, splitTx: true},
+	1: {refs: 1, span: 2, half: 1, quarter: 1, merge: 2, bframes: 3, ahead: 10, step: 8, modes: 1, settle: 1, once: true, coarse: true, usual: 0.7, deeper: 1},
+	2: {refs: 1, span: 4, half: 1, quarter: 1, merge: 2, bframes: 3, ahead: 20, step: 8, modes: 1, settle: 1, once: true, usual: 0.7, deeper: 1, offsets: 1},
+	3: {refs: 1, span: 6, half: 2, quarter: 1, merge: 3, bframes: 3, ahead: 25, step: 4, modes: 1, settle: 1, once: true, usual: 0.6, deeper: 2, offsets: 2},
+	4: {refs: 2, span: 6, half: 2, quarter: 2, merge: 3, bframes: 3, ahead: 30, step: 4, modes: 1, settle: 1, once: true, usual: 0.4, deeper: 2, offsets: 2},
+	5: {refs: 2, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 1, offsets: 2, splitTx: true},
+	6: {refs: 3, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 0.5, offsets: 2, splitTx: true, rect: true},
 	7: {refs: 3, span: 12, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 50, step: 4, modes: 3, settle: 0.05, offsets: 2, splitTx: true, rect: true, skipTx: true},
 	8: {refs: 4, span: 16, half: 3, quarter: 3, merge: 5, bframes: 3, ahead: 60, step: 4, modes: 4, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true},
 	9: {refs: 6, span: 24, half: 4, quarter: 4, merge: 5, bframes: 3, ahead: 60, step: 2, modes: 6, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true, fullSkip: true},
@@ -130,7 +130,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if err := e.makeSets(); err != nil {
 		return nil, err
 	}
-	e.look.Init(look.Options{Workers: e.o.Workers, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8})
+	e.look.Init(look.Options{Workers: e.o.Workers, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8, Spread: 1.3})
 	e.rate = look.Rate{Base: float64(o.Quality) + offsetAll, B: 1.5, BRef: 1, Bitrate: float64(o.Bitrate), Max: 51 + offsetAll,
 		FrameRate: float64(o.RateNum) / float64(o.RateDen), Direct: o.LowLatency}
 	e.delay = time.Duration(e.sps.reorder) * time.Second * time.Duration(o.RateDen) / time.Duration(o.RateNum)
@@ -400,6 +400,10 @@ func (e *Encoder) start(f *look.Frame) {
 	qp := e.rate.Choose(&e.look, f, &j.Job)
 	h.qp = int(math.Round(min(max(qp, 1), 51)))
 	j.qps = f.Quantizers(qp)
+	// Differences between units may be from -26 to 25.
+	for i, q := range j.qps {
+		j.qps[i] = int8(min(max(int(q), h.qp-17), h.qp+8))
+	}
 	j.head = e.sliceHeader(h)
 	if e.o.StartCodes {
 		if f.Key {
@@ -557,4 +561,3 @@ func (e *Encoder) collect() {
 	mem.Int8.Put(j.qps)
 	j.src.Release()
 }
-

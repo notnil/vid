@@ -104,6 +104,10 @@ type Options struct {
 
 	// Tree is how much to lower the quantizer where later frames profit.
 	Tree float32
+	// Spread, if it is not zero, is how much the quantizer follows the texture
+	// compared to the rest of the frame. It follows the texture alone
+	// otherwise.
+	Spread float64
 }
 
 // Lookahead decides about frames in the order in which they are shown.
@@ -185,14 +189,15 @@ func (l *Lookahead) Push(f *Frame) {
 		}
 		x.release()
 	}
+	spread := l.o.Spread
 	if l.slots == nil {
-		x.prepare(&l.k, f)
+		x.prepare(&l.k, f, spread)
 		search()
 		return
 	}
 	go func() {
 		l.slots <- struct{}{}
-		x.prepare(&l.k, f)
+		x.prepare(&l.k, f, spread)
 		close(x.ready)
 		<-l.slots
 		for _, p := range past {
@@ -205,7 +210,7 @@ func (l *Lookahead) Push(f *Frame) {
 }
 
 // prepare makes the small picture and the costs that need no other frame.
-func (x *lowres) prepare(k *Kernels, f *Frame) {
+func (x *lowres) prepare(k *Kernels, f *Frame, spread float64) {
 	w, h := 8*x.w, 8*x.h
 	x.stride = w + 2*lowBorder
 	x.zero = lowBorder*x.stride + lowBorder
@@ -245,7 +250,34 @@ func (x *lowres) prepare(k *Kernels, f *Frame) {
 			x.scale[y*x.w+i] = float32(math.Exp2(float64(-a) / 6))
 		}
 	}
+	if spread > 0 {
+		x.even(spread)
+	}
 	x.intraCosts(k)
+}
+
+// even adapts the changes of the quantizer to the range of textures in the
+// frame. A frame with similar textures everywhere then has similar quantizers.
+func (x *lowres) even(spread float64) {
+	sum, square := 0.0, 0.0
+	for i, a := range x.adjust {
+		e := math.Exp2(float64(a)/textureStrength + 14.427)
+		v := math.Pow(e+1, 0.1)
+		x.adjust[i] = float32(v)
+		sum += v
+		square += v * v
+	}
+	n := float64(len(x.adjust))
+	avg := sum / n
+	strength := spread * avg / textureShare
+	// Part of the level of texture remains, relative to a usual frame.
+	const evenAt = 11
+	avg -= 0.5 * (square/n - evenAt) / avg
+	for i, v := range x.adjust {
+		a := strength * (float64(v) - avg)
+		x.adjust[i] = float32(a)
+		x.scale[i] = float32(math.Exp2(-a / 6))
+	}
 }
 
 // textureStrength is how much the quantizer follows the texture. Errors are

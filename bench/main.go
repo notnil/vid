@@ -15,6 +15,7 @@ import (
 
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
+	"github.com/notnil/vid/h265"
 	"github.com/notnil/vid/y4m"
 	go264 "github.com/oops1/go.264"
 )
@@ -26,6 +27,7 @@ func main() {
 	rate := flag.Int("b", 0, "bits per second")
 	limit := flag.Int("n", 1<<30, "frames")
 	low := flag.Bool("low", false, "low latency")
+	codec := flag.String("codec", "h264", "h264 or h265")
 	lib := flag.String("lib", "vid", "vid, oops1, or oops1-best")
 	prof := flag.String("prof", "", "CPU profile")
 	flag.Parse()
@@ -49,8 +51,17 @@ func main() {
 		frames = append(frames, f)
 	}
 	h := r.Header
-	e, err := h264.NewEncoder(h264.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
-		Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, StartCodes: true})
+	var e vid.Encoder
+	switch *codec {
+	case "h264":
+		e, err = h264.NewEncoder(h264.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
+			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, StartCodes: true})
+	case "h265":
+		e, err = h265.NewEncoder(h265.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
+			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, StartCodes: true})
+	default:
+		log.Fatal("unknown codec")
+	}
 	if err != nil {
 		log.Fatal(err)
 	}

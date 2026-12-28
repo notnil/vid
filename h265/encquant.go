@@ -208,6 +208,13 @@ type quantScratch struct {
 // and returns their number, up to the last that is not zero, and the cost
 // relative to dropping them all.
 func (q *quantScratch) quantize(levels func([]int32, []float32, float32), p *prices, co []float32, lg, c, scan int, step, inv float32, hiding bool) (int, float32) {
+	// The choice between levels takes errors for smaller than they are, so more
+	// of the small levels go. This was found by trial: noise that is coded once
+	// comes back in later pictures.
+	real := inv
+	if inv *= 0.8; c > 0 {
+		inv = 0.7 * real
+	}
 	order := orders[scan][lg-2]
 	groups := scans[scan][lg-2]
 	near := q.near[:len(order)]
@@ -362,7 +369,15 @@ func (q *quantScratch) quantize(levels func([]int32, []float32, float32), p *pri
 	if hiding {
 		cost += q.hide(p, co, order, last, ch, step, inv)
 	}
-	return last + 1, cost
+	d := float32(0) // the error that the choice did not count
+	for i, v := range q.out[:last+1] {
+		if v != 0 {
+			a := co[order[i]&1023]
+			x := float32(v) * step
+			d += float32(x * float32(x-float32(2*a)))
+		}
+	}
+	return last + 1, cost + float32(d*(real-inv))
 }
 
 func magnitude(v float32) float32 { return math.Float32frombits(math.Float32bits(v) &^ (1 << 31)) }

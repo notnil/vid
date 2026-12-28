@@ -22,8 +22,12 @@ type tuning struct {
 	step     int  // between the intra directions tried first
 	modes    int  // intra modes coded to see what they take
 	fullSkip bool // split units even if they need no residual
+	once     bool // code units with motion of their own or of a neighbor, not both
+	coarse   bool // no units of 8x8 samples
 	settle   float32
-	offsets  int // sample adaptive offsets: 1 for reference pictures, 2 for all
+	usual    float32 // do not divide units that cost this part of what such units do
+	deeper   int     // try no units this much larger than the neighbors
+	offsets  int     // sample adaptive offsets: 1 for reference pictures, 2 for all
 }
 
 // price of errors and bits by the quantization parameter.
@@ -72,6 +76,15 @@ type node struct {
 	unit       unit
 	vectors    [2][16]mv // that the search found, by list and reference
 	used       [2]uint16 // references that turned out best
+}
+
+// use notes the references of a prediction.
+func (n *node) use(p *predicted) {
+	for l, r := range p.ref {
+		if r >= 0 {
+			n.used[l] |= 1 << r
+		}
+	}
 }
 
 // treeBlock chooses how to code a coding tree block and writes it.
@@ -132,14 +145,26 @@ func (x *encWorker) region(px, py, lg, depth int, limit float32) float32 {
 	}
 	b := area{px, py, size, size}
 	quant, mark := x.quant, len(x.units)
+	if lg > 4 && x.tune.deeper > 0 && x.deeper(px, py, depth) {
+		n.used = [2]uint16{}
+		return children(flag[1], limit)
+	}
 	x.setQP(x.target(px, py, lg))
 	cost, settled := x.unit(b, lg, depth, limit-flag[0])
 	cost += flag[0]
+	usual := &x.usual[lg-3]
+	if cost < x.tune.usual**usual || lg == 4 && x.tune.coarse {
+		settled = true
+	}
 	if lg > 3 && !settled {
 		if j := children(flag[1], min(cost, limit)); j < cost {
 			return j
 		}
 		x.quant, x.units = quant, x.units[:mark]
+		if *usual == 0 {
+			*usual = cost
+		}
+		*usual += 0.1 * (cost - *usual)
 	}
 	if cost >= limit {
 		return never
@@ -147,6 +172,16 @@ func (x *encWorker) region(px, py, lg, depth int, limit float32) float32 {
 	x.commit(b, lg, depth, &n.unit, n.best)
 	x.units = append(x.units, n.unit)
 	return cost
+}
+
+// deeper reports if the neighbors of a square are all in much smaller units.
+func (x *encWorker) deeper(px, py, depth int) bool {
+	at := py>>3*x.w8 + px>>3
+	if !(px > x.ctbX || x.left) || !(py > x.ctbY || x.up) {
+		return false
+	}
+	more := depth + x.tune.deeper
+	return int(x.depths[at-1]&^skipped) >= more && int(x.depths[at-x.w8]&^skipped) >= more && int(x.depths[at-x.w8-1]&^skipped) >= more
 }
 
 func (x *encWorker) setQP(qp int) {
@@ -186,11 +221,22 @@ func (x *encWorker) unit(b area, lg, depth int, limit float32) (cost float32, se
 		}
 	}
 	cost = never
+	var own predicted
+	ownCost := int32(1 << 30)
+	if x.tune.once {
+		own, ownCost = x.searchPart(n, b, 0, lg, depth, &list, count)
+		n.use(&own)
+	}
 	x.trial = unit{lg: uint8(lg), qp: int8(x.qp)}
 	x.trial.preds[0] = predicted{motion: list[bestMerge], merge: int8(bestMerge)}
 	x.predictUnit(b, &x.trial, n.next)
 	idx := x.mergeBits(bestMerge)
-	coded, plain := x.codeInter(b, lg, &x.trial, n.next)
+	coded, plain := never, float32(0)
+	if ownCost < mergeCost {
+		plain = x.energy(b, n.next)
+	} else {
+		coded, plain = x.codeInter(b, lg, &x.trial, n.next)
+	}
 	coded += inter + x.p.bin[ctxPart][1] + x.p.bin[ctxMergeFlag][1] + idx
 	plain += skipFlag[1] + idx
 	if plain <= coded {
@@ -199,11 +245,23 @@ func (x *encWorker) unit(b area, lg, depth int, limit float32) (cost float32, se
 		coded = plain
 	}
 	x.keep(n, coded, &cost)
-	if n.unit.skip && !x.tune.fullSkip && plain < x.tune.settle*float32(b.w*b.h) {
+	if n.unit.skip && !x.tune.fullSkip && ownCost >= mergeCost && plain < x.tune.settle*float32(b.w*b.h) {
 		return cost, true
 	}
 
-	best := x.searchUnit(n, b, lg, depth, inter, &list, count, mergeCost, &cost)
+	best := mergeCost
+	if ownCost < mergeCost || !x.tune.once {
+		best = x.searchUnit(n, b, lg, depth, inter, &list, count, own, ownCost, mergeCost, &cost)
+		if x.tune.once && n.unit.skip {
+			// No vector is worth its price, but coefficients may be.
+			x.trial = unit{lg: uint8(lg), qp: int8(x.qp)}
+			x.trial.preds[0] = n.unit.preds[0]
+			coded, _ := x.codeInter(b, lg, &x.trial, n.best)
+			if coded += inter + x.p.bin[ctxPart][1] + x.p.bin[ctxMergeFlag][1] + idx; coded < cost {
+				cost, n.unit = coded, x.trial
+			}
+		}
+	}
 
 	// Intra prediction, if the others leave a lot.
 	if lg < 6 && best > int32(b.w*b.h) {
@@ -271,10 +329,13 @@ func (x *encWorker) mergeBits(idx int) float32 {
 }
 
 // searchUnit looks for motion of a unit. best is what merging leaves; it
-// returns the lowest such cost.
-func (x *encWorker) searchUnit(n *node, b area, lg, depth int, inter float32, list *[5]motion, count int, best int32, cost *float32) int32 {
+// returns the lowest such cost. p and c are the motion of the whole unit and
+// its cost if they are known.
+func (x *encWorker) searchUnit(n *node, b area, lg, depth int, inter float32, list *[5]motion, count int, p predicted, c, best int32, cost *float32) int32 {
 	bits := inter + x.p.bin[ctxRootCbf][1]
-	p, c := x.searchPart(n, b, 0, lg, depth, list, count)
+	if !x.tune.once {
+		p, c = x.searchPart(n, b, 0, lg, depth, list, count)
+	}
 	try := func() {
 		x.predictUnit(b, &x.trial, n.next)
 		coded, _ := x.codeInter(b, lg, &x.trial, n.next)
@@ -288,17 +349,13 @@ func (x *encWorker) searchUnit(n *node, b area, lg, depth int, inter float32, li
 	if c < limit {
 		x.trial = unit{lg: uint8(lg), qp: int8(x.qp)}
 		x.trial.preds[0] = p
-		for l, r := range p.ref {
-			if r >= 0 {
-				n.used[l] |= 1 << r
-			}
-		}
+		n.use(&p)
 		bits += x.p.bin[ctxPart][1]
 		try()
 		bits -= x.p.bin[ctxPart][1]
 	}
 	best = min(best, c)
-	if !x.tune.rect || n.unit.skip {
+	if !x.tune.rect || n.unit.skip || float32(best) < 0.1*float32(b.w*b.h)*x.sc.step[0] {
 		return best
 	}
 	for _, shape := range [2]int{part2NxN, partNx2N} {
@@ -396,12 +453,16 @@ func (x *encWorker) searchPart(n *node, b area, part, lg, depth int, list *[5]mo
 			up = nil
 		}
 	}
+	few := up
+	if b.w != b.h && n.used != [2]uint16{} {
+		few = n
+	}
 	for l := range lists {
 		one[l].merge = -1
 		one[l].ref = bothUnused
 		refs := h.refs[l]
 		for r := range refs {
-			if r > 0 && up != nil && !x.tune.allRefs && up.used[l]>>r&1 == 0 {
+			if r > 0 && few != nil && !x.tune.allRefs && few.used[l]>>r&1 == 0 {
 				continue
 			}
 			preds, k := x.nearVectors(b.x, b.y, b.w, b.h, l, r)
@@ -517,6 +578,21 @@ func (x *encWorker) codeInter(b area, lg int, u *unit, p *samples) (coded, plain
 		return never, plain
 	}
 	return coded, plain
+}
+
+// energy is the cost of a unit without any levels.
+func (x *encWorker) energy(b area, p *samples) (j float32) {
+	for y := 0; y < b.h; y += 32 {
+		for px := 0; px < b.w; px += 32 {
+			src, ss := x.plane(0, b.x+px, b.y+y)
+			j += float32(float32(x.k.residual(&x.fwd.res, src, ss, p.y[64*y+px:], 64, min(b.w, 32))) * x.sc.inv[0])
+		}
+	}
+	for c := 1; c < 3; c++ {
+		src, ss := x.plane(c, b.x, b.y)
+		j += float32(float32(x.k.residual(&x.fwd.res, src, ss, p.c[c-1][:], 32, b.w/2)) * x.sc.inv[c])
+	}
+	return j
 }
 
 func (x *encWorker) codeResidual(b area, tlg, parts int, u *unit, p *samples) (coded, plain float32) {

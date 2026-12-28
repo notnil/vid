@@ -53,6 +53,7 @@ type encWorker struct {
 	levels []int16
 	nodes  [4]node // by size
 	trial  unit
+	usual  [4]float32 // cost of units that are best undivided, by size
 
 	view       [4]block64
 	dst        [3][]uint8
@@ -99,6 +100,7 @@ func (x *encWorker) encode(j *job) {
 	x.code.out = append(x.code.out[:0], j.head...)
 	x.code.start()
 	x.quant = quantState{last: h.qp}
+	x.usual = [4]float32{}
 	keep := j.refer || inspect != nil
 	for row := range s.ctbH {
 		x.rec1.bins, x.marks = x.rec1.bins[:0], x.marks[:0]
