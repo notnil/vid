@@ -9,6 +9,9 @@ require (
 	github.com/thesyncim/goh264 v0.0.0-20260714162114-14b36a2bfcc4
 )
 
-require github.com/ebitengine/purego v0.9.0 // indirect
+require (
+	github.com/ebitengine/purego v0.9.0 // indirect
+	github.com/gen2brain/h265 v0.3.4 // indirect
+)
 
 replace github.com/notnil/vid => ../

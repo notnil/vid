@@ -13,6 +13,7 @@ import (
 	"runtime/pprof"
 	"time"
 
+	"github.com/gen2brain/h265/hevc"
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
@@ -28,7 +29,8 @@ func main() {
 	limit := flag.Int("n", 1<<30, "frames")
 	low := flag.Bool("low", false, "low latency")
 	codec := flag.String("codec", "h264", "h264 or h265")
-	lib := flag.String("lib", "vid", "vid, oops1, or oops1-best")
+	lib := flag.String("lib", "vid", "vid, or oops1, oops1-best or gen2brain")
+	key := flag.Int("key", 0, "distance of key frames")
 	prof := flag.String("prof", "", "CPU profile")
 	flag.Parse()
 	in, err := os.Open(flag.Arg(0))
@@ -55,10 +57,10 @@ func main() {
 	switch *codec {
 	case "h264":
 		e, err = h264.NewEncoder(h264.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
-			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, StartCodes: true})
+			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
 	case "h265":
 		e, err = h265.NewEncoder(h265.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
-			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, StartCodes: true})
+			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
 	default:
 		log.Fatal("unknown codec")
 	}
@@ -81,7 +83,9 @@ func main() {
 			out = append(out, p.Data...)
 		}
 	}
-	if *lib != "vid" {
+	if *lib == "gen2brain" {
+		out = gen2brainEncode(frames, h, *q)
+	} else if *lib != "vid" {
 		out = oops1(frames, h, *q, *rate, *lib == "oops1-best")
 	} else {
 		for _, f := range frames {
@@ -101,6 +105,24 @@ func main() {
 	runtime.ReadMemStats(&m)
 	fmt.Printf("%.1f fps %.1f kbps %d allocs %d bytes\n", float64(len(frames))/t.Seconds(), float64(8*len(out))*fps/float64(len(frames))/1000,
 		(m.Mallocs-before.Mallocs)/uint64(len(frames)), (m.TotalAlloc-before.TotalAlloc)/uint64(len(frames)))
+}
+
+// gen2brainEncode encodes with github.com/gen2brain/h265, which has key frames only.
+func gen2brainEncode(frames []*vid.Frame, h y4m.Header, q int) (out []byte) {
+	e, err := hevc.NewEncoder(hevc.EncoderOptions{Width: h.Width, Height: h.Height, QP: q, SAO: true})
+	if err != nil {
+		log.Fatal(err)
+	}
+	e.Threads(runtime.GOMAXPROCS(0))
+	for _, f := range frames {
+		m := f.Image.(*image.YCbCr)
+		p, err := e.Encode(hevc.Frame{Y: m.Y, Cb: m.Cb, Cr: m.Cr, StrideY: m.YStride, StrideC: m.CStride})
+		if err != nil {
+			log.Fatal(err)
+		}
+		out = append(out, hevc.MarshalAnnexB(p)...)
+	}
+	return out
 }
 
 // oops1 encodes with github.com/oops1/go.264, with its defaults or with all

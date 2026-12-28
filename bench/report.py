@@ -1,18 +1,49 @@
 """Runs the benchmarks and prints BENCHMARKS.md.
 
-Usage: python3 report.py DIR, where DIR has NAME.y4m and NAME.264 files. Needs
-FFmpeg with libx264.
+Usage: python3 report.py DIR [CODEC], where DIR has NAME.y4m, NAME.264 and
+NAME.265 files. Needs FFmpeg with libx264 and libx265. With a codec, it prints
+the sections for that codec only.
 """
 import json, math, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 DIR = os.path.abspath(sys.argv[1])
-CLIPS = [('niklas', '1280x720, 60 frames'), ('crowd', '640x360, 100 frames'), ('sports', '608x1080, 90 frames')]
-STREAMS = ['niklas', 'niklas-base', 'crowd', 'sports1080']
+CLIPS = [('niklas', '1280x720, 60 frames'), ('crowd', '640x360, 100 frames'), ('sports', '1080x608, 90 frames')]
 TMP = tempfile.mkdtemp()
 BENCH = os.path.join(TMP, 'bench')
 TEST = os.path.join(TMP, 'test')
-QS = [20, 25, 30, 35]
+
+
+class H264:
+    name, ext, ref = 'H.264', '264', 'x264'
+    qs, speed = [20, 25, 30, 35], 25
+    streams = ['niklas', 'niklas-base', 'crowd', 'sports1080']
+    about = 'High profile with CABAC and B frames, and `base` for the Baseline profile'
+    decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/h264', 'oops1': 'oops1/go.264', 'thesyncim': 'thesyncim/goh264'}
+    encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'x264 superfast', 'x264 medium', 'x264 slower', 'go.264']
+    other = {'go.264': ['-lib', 'oops1']}
+    note = 'go.264 runs with its defaults plus CABAC and the 8x8 transform; its slower modes took more than a second per frame.'
+
+    @staticmethod
+    def params(cpus):
+        return ['-threads', str(cpus)]
+
+
+class H265:
+    name, ext, ref = 'H.265', '265', 'x265'
+    qs, speed = [22, 27, 32, 37], 28
+    streams = ['niklas', 'crowd', 'sports1080', 'sports1080-10']
+    about = 'the preset medium at 8 bits, and `10` for 10 bits'
+    decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/h265'}
+    encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'x265 superfast', 'x265 medium', 'x265 slower', 'effort 5, key frames', 'gen2brain/h265']
+    other = {'gen2brain/h265': ['-lib', 'gen2brain'], 'effort 5, key frames': ['-e', '5', '-key', '1']}
+    note = ('gen2brain/h265 makes key frames only, here with sample adaptive offsets, so there is a line for this library with key frames only as well. '
+            'Eyevinn/hi265 is missing, as it decodes and encodes only parts of the format.')
+
+    @staticmethod
+    def params(cpus):
+        return ['-x265-params', 'log-level=error:' + ('pools=none:frame-threads=1' if cpus == 1 else f'pools={cpus}')]
+
 
 
 def sh(cmd, **env):
@@ -28,17 +59,15 @@ def quality(clip, path):
     return float(re.search(r'average:([\d.]+)', o)[1]), float(re.search(r'All:[\d.]+ \(([\d.]+)\)', o)[1])
 
 
-def encode(name, clip, q, limit=None):
+def encode(codec, name, clip, q):
     """Returns the size, PSNR and SSIM."""
     out = os.path.join(TMP, re.sub(r'\W', '_', f'{name}{clip}{q}') + '.264')
     src = f'{DIR}/{clip}.y4m'
-    if name.startswith('x264'):
-        sh(['ffmpeg', '-v', 'error', '-y', '-i', src, '-c:v', 'libx264', '-threads', '1', '-preset', name.split()[1],
+    if name.startswith(codec.ref):
+        sh(['ffmpeg', '-v', 'error', '-y', '-i', src, '-c:v', 'lib' + codec.ref, *codec.params(1), '-preset', name.split()[1],
             '-tune', 'ssim', '-crf', str(q), out])
-    elif name.startswith('go.264'):
-        sh([BENCH, '-lib', 'oops1', '-q', str(q), src, out])
     else:
-        sh([BENCH, '-w', '1', '-e', name.split()[-1], '-q', str(q), src, out])
+        sh([BENCH, '-codec', 'h' + codec.ext, '-w', '1', *codec.other.get(name, ['-e', name.split()[-1]]), '-q', str(q), src, out])
     r = (os.path.getsize(out), *quality(clip, out))
     os.unlink(out)
     return r
@@ -75,74 +104,84 @@ def main():
     os.environ.setdefault('GOEXPERIMENT', 'simd')
     sh(['go', 'build', '-o', BENCH, '.'])
     sh(['go', 'test', '-c', '-o', TEST, '.'])
-    p = print
-    p('# Benchmarks\n')
-    cpu = re.search(r'model name\s*: (.*)', open('/proc/cpuinfo').read())
-    p(f'Made by `bench/report.py` with {sh(["go", "version"]).split()[2]} and `GOEXPERIMENT=simd` on {os.cpu_count()} threads of a '
-      f'virtual machine ({cpu[1] if cpu else "unknown"}). FFmpeg and x264 are C and assembly and are here as a reference.\n')
-    p('Losses are in **bold**: where another Go library, or x264 at the setting it is compared with, does better.\n')
+    only = sys.argv[2:]
+    if not only:
+        print('# Benchmarks\n')
+        cpu = re.search(r'model name\s*: (.*)', open('/proc/cpuinfo').read())
+        print(f'Made by `bench/report.py` with {sh(["go", "version"]).split()[2]} and `GOEXPERIMENT=simd` on {os.cpu_count()} threads of a '
+              f'virtual machine ({cpu[1] if cpu else "unknown"}). FFmpeg, x264 and x265 are C and assembly and are here as a reference.\n')
+        print('The clips are ' + ', '.join(f'{c} ({d})' for c, d in CLIPS) + '. They are not part of the repository.\n')
+        print('Losses are in **bold**: where another Go library, or the preset medium of x264 or x265, does better.')
+    for c in (H264, H265):
+        if not only or 'h' + c.ext in only:
+            decoding(c)
+            encoding(c)
 
-    p('## H.264 decoding\n')
-    p('Frames per second. Streams are from x264: High profile with CABAC and B frames, and `base` for the Baseline profile.\n')
-    p('| Stream | CPUs | notnil/vid | gen2brain/h264 | oops1/go.264 | thesyncim/goh264 | FFmpeg |\n|---|--:|--:|--:|--:|--:|--:|')
+
+def decoding(codec):
+    p = print
+    p(f'\n## {codec.name} decoding\n')
+    p(f'Frames per second. Streams are from {codec.ref}: {codec.about}.\n')
+    libs = codec.decoders
+    p('| Stream | CPUs | ' + ' | '.join(libs.values()) + ' | FFmpeg |\n|---|' + '--:|' * (len(libs) + 2))
     memory = {}
-    for s in STREAMS:
-        path = f'{DIR}/{s}.264'
+    for s in codec.streams:
+        path = f'{DIR}/{s}.{codec.ext}'
         for n in (1, 4):
-            o = sh([TEST, '-test.run', '^$', '-test.bench', 'H264Decode', '-test.benchtime', '2x', '-test.cpu', str(n)], H264_FILE=path)
+            o = sh([TEST, '-test.run', '^$', '-test.bench', f'H{codec.ext}Decode', '-test.benchtime', '2x', '-test.cpu', str(n)], **{f'H{codec.ext}_FILE': path})
             v = {m[1]: (float(m[2]), int(m[3]), int(m[4])) for m in re.finditer(r'Decode/(\w+?)(?:-\d+)?\s.*?([\d.]+) frames/s\s+(\d+) B/op\s+(\d+) allocs/op', o)}
             memory[s, n] = v
-            best = max(x[0] for x in v.values())
-            row = [v[k][0] for k in ('notnil', 'gen2brain', 'oops1', 'thesyncim')]
-            cells = [f'{x:.0f}' for x in row]
-            if row[0] < best:
+            cells = [f'{v[k][0]:.0f}' for k in libs]
+            if v['notnil'][0] < max(x[0] for x in v.values()):
                 cells[0] = f'**{cells[0]}**'
             ff = ffspeed(['-threads', str(n), '-i', path], frames(s))
-            p(f'| {s} | {n} | {" | ".join(cells)} | {ff:.0f} |')
+            p(f'| {s} | {n} | {" | ".join(cells)} | {ff:.0f} |', flush=True)
     p('\nMemory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.\n')
-    p('| Stream | notnil/vid | gen2brain/h264 | oops1/go.264 | thesyncim/goh264 |\n|---|--:|--:|--:|--:|')
-    for s in STREAMS:
+    p('| Stream | ' + ' | '.join(libs.values()) + ' |\n|---|' + '--:|' * len(libs))
+    for s in codec.streams:
         v = memory[s, 4]
         low = [min(x[i] for x in v.values()) for i in (1, 2)]
-        cells = [f'{v[k][1] / 1e6:.0f} MB, {v[k][2]}' for k in ('notnil', 'gen2brain', 'oops1', 'thesyncim')]
+        cells = [f'{v[k][1] / 1e6:.0f} MB, {v[k][2]}' for k in libs]
         if v['notnil'][1] > low[0] or v['notnil'][2] > low[1]:
             cells[0] = f'**{cells[0]}**'
         p(f'| {s} | {" | ".join(cells)} |')
 
-    names = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'x264 superfast', 'x264 medium', 'x264 slower', 'go.264']
-    todo = [(n, c, q) for n in names for c, _ in CLIPS for q in QS]
+
+def encoding(codec):
+    p = print
+    names, qs, medium = codec.encoders, codec.qs, codec.ref + ' medium'
+    todo = [(codec, n, c, q) for n in names for c, _ in CLIPS for q in qs]
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         done = dict(zip(todo, ex.map(lambda a: encode(*a), todo)))
-    p('\n## H.264 encoding\n')
-    p('How much larger files are than those of x264 with the preset medium, on average at equal quality (BD rate over the '
-      'constant rate factors 20 to 35). x264 runs with `-tune ssim`. Less is better. go.264 runs with its defaults plus CABAC and the 8x8 transform; its slower modes took more than a second per frame.\n')
+    p(f'\n## {codec.name} encoding\n')
+    p(f'How much larger files are than those of {codec.ref} with the preset medium, on average at equal quality (BD rate over the '
+      f'constant rate factors {qs[0]} to {qs[-1]}). {codec.ref} runs with `-tune ssim`. Less is better. {codec.note}\n')
     p('| Encoder | ' + ' | '.join(f'{c} PSNR | {c} SSIM' for c, _ in CLIPS) + ' |\n|---|' + '--:|' * 6)
     for n in names:
         cells = []
         for c, _ in CLIPS:
-            ref, got = ([done[k, c, q] for q in QS] for k in ('x264 medium', n))
+            ref, got = ([done[codec, k, c, q] for q in qs] for k in (medium, n))
             for k in (1, 2):
                 d = bd(ref, got, k)
-                t = f'{d:+.1f}%' if n != 'x264 medium' else '0'
+                t = '0' if n == medium else f'{d:+.1f}%' if d == d else 'n/a'
                 cells.append(f'**{t}**' if n.startswith('effort') and d > 0 else t)
         p(f'| {n} | {" | ".join(cells)} |')
-    p('\nSpeed in frames per second at a constant rate factor of 25, and what each frame allocates on 4 CPUs.\n')
+    p(f'\nSpeed in frames per second at a constant rate factor of {codec.speed}, and what each frame allocates on 4 CPUs.\n')
     p('| Encoder | ' + ' | '.join(f'{c}, 1 CPU | {c}, 4 CPUs' for c, _ in CLIPS) + ' | Memory per frame |\n|---|' + '--:|' * 7)
     for n in names:
         cells, mem = [], ''
         for c, _ in CLIPS:
             for w in (1, 4):
                 src = f'{DIR}/{c}.y4m'
-                if n.startswith('x264'):
-                    cells.append(f'{ffspeed(["-threads", "1", "-i", src, "-c:v", "libx264", "-threads", str(w), "-preset", n.split()[1], "-crf", "25"], frames(c)):.0f}')
+                if n.startswith(codec.ref):
+                    cells.append(f'{ffspeed(["-threads", "1", "-i", src, "-c:v", "lib" + codec.ref, *codec.params(w), "-preset", n.split()[1], "-crf", str(codec.speed)], frames(c)):.0f}')
                     continue
-                arg = ['-lib', 'oops1'] if n == 'go.264' else ['-w', str(w), '-e', n.split()[1]]
-                m = re.search(r'([\d.]+) fps [\d.]+ kbps (\d+) allocs (\d+) bytes', sh([BENCH, *arg, '-q', '25', src, '/dev/null'], GOMAXPROCS=w))
+                arg = codec.other.get(n) or ['-e', n.split()[1]]
+                m = re.search(r'([\d.]+) fps [\d.]+ kbps (\d+) allocs (\d+) bytes', sh([BENCH, '-codec', 'h' + codec.ext, '-w', str(w), *arg, '-q', str(codec.speed), src, '/dev/null'], GOMAXPROCS=w))
                 cells.append(f'{float(m[1]):.1f}')
                 if c == CLIPS[0][0]:
                     mem = f'{int(m[3]) / 1e6:.1f} MB, {m[2]} allocations'
         p(f'| {n} | {" | ".join(cells)} | {mem} |', flush=True)
-    p('\nThe clips are ' + ', '.join(f'{c} ({d})' for c, d in CLIPS) + '. They are not part of the repository.')
 
 
 if __name__ == "__main__":
