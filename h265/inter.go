@@ -39,9 +39,9 @@ func (r *recon[T]) inter(w *worker, x, y, pw, ph int, m *motion) {
 				continue
 			}
 			if c == 0 {
-				r.luma(r.pred[l][:], src, o, ss, bw, bh, fx, fy, uint(depth-8))
+				r.luma(r.pred[l][:], src, o, ss, bw, bh, fx, fy, uint(depth-8), &r.rows)
 			} else {
-				r.chroma(r.pred[l][:], src, o, ss, bw, bh, fx, fy, uint(depth-8))
+				r.chroma(r.pred[l][:], src, o, ss, bw, bh, fx, fy, uint(depth-8), &r.rows)
 			}
 		}
 		if !both {

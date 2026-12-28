@@ -24,7 +24,8 @@ type recon[T sample] struct {
 	edges edges[T]
 	line  [2][3][]T // the last lines of two rows of blocks, before the filters
 
-	pred [2][64 * 64]int16        // predictions with 14 bits
+	pred [2][64 * 64]int16 // predictions with 14 bits
+	rows scratch
 	wide [2][64 * 64]int32        // the same for very deep samples
 	edge [(64 + 7) * edgeStride]T // blocks that reach over the edge of a picture
 

@@ -5,9 +5,9 @@ package h265
 type kernels[T sample] struct {
 	// luma and chroma interpolate w x h samples from src[o] on and return them
 	// with 14 bits. They look at the samples around the block as well. Down is
-	// the number of bits beyond eight.
-	luma   func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint)
-	chroma func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint)
+	// the number of bits beyond eight, and t is a place for rows in between.
+	luma   func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint, t *scratch)
+	chroma func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint, t *scratch)
 	// put rounds a prediction, and mix the average of two.
 	put func(dst []T, ds int, p []int16, w, h int, down uint, top int32)
 	mix func(dst []T, ds int, p, q []int16, w, h int, down uint, top int32)
@@ -36,12 +36,21 @@ type kernels[T sample] struct {
 	saoEdges func(dst, src, a, b []T, offsets *[5]int16, top int32)
 }
 
-func newKernels[T sample]() kernels[T] {
-	k := kernels[T]{
-		luma: func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint) {
+// scratch holds the rows between a horizontal and a vertical filter.
+type scratch = [(64 + 7) * predStride]int16
+
+func newKernels[T sample]() (k kernels[T]) {
+	scalarKernels(&k)
+	vectorize(&k)
+	return k
+}
+
+func scalarKernels[T sample](k *kernels[T]) {
+	*k = kernels[T]{
+		luma: func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint, _ *scratch) {
 			interpolate(dst, src, o, ss, w, h, lumaTaps[fx][:], lumaTaps[fy][:], fx, fy, down, 6-down)
 		},
-		chroma: func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint) {
+		chroma: func(dst []int16, src []T, o, ss, w, h, fx, fy int, down uint, _ *scratch) {
 			interpolate(dst, src, o, ss, w, h, chromaTaps[fx][:], chromaTaps[fy][:], fx, fy, down, 6-down)
 		},
 		put:        putScalar[T],
@@ -58,8 +67,6 @@ func newKernels[T sample]() kernels[T] {
 		saoBands:   saoBandsScalar[T],
 		saoEdges:   saoEdgesScalar[T],
 	}
-	vectorize(&k)
-	return k
 }
 
 // lumaTaps and chromaTaps are the interpolation filters by quarters and
