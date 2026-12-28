@@ -60,34 +60,51 @@ func (u *unit) parts() (w, h, dx, dy int) {
 	return size, size, 0, 0
 }
 
+// placed is a unit in the picture, with what decides about its quantization
+// parameter: the decoder's differs from the target if there is no residual.
+type placed struct {
+	x, y  uint16
+	lg    uint8
+	qp    int8
+	delta bool // the unit has a difference in the stream
+}
+
 // quantState follows the quantization parameter like the decoder does.
 type quantState struct {
-	last  int // of the unit before
-	pred  int
-	cur   int
-	coded bool // the difference has been written
+	last int // of the unit before
+	pred int
+	cur  int
 }
 
-// startGroup begins an area that shares one quantization parameter.
-func (x *encWorker) startGroup(px, py int) {
+// settleQuantizers finds the quantization parameters of a row of coding tree
+// blocks, and the differences to write. The first ones depend on the end of
+// the row before, so this has to wait until after the search.
+func (x *encWorker) settleQuantizers(units []placed) {
 	q := &x.quant
-	a, b := q.last, q.last
-	at := py>>3*x.w8 + px>>3
-	if px > x.ctbX {
-		a = int(x.qps[at-1])
+	x.deltas = x.deltas[:0]
+	mask := 1<<x.sps.ctb - 1
+	for _, u := range units {
+		px, py := int(u.x), int(u.y)
+		at := py>>3*x.w8 + px>>3
+		if (px|py)&15 == 0 {
+			a, b := q.last, q.last
+			if px&mask > 0 {
+				a = int(x.qps[at-1])
+			}
+			if py&mask > 0 {
+				b = int(x.qps[at-x.w8])
+			}
+			q.pred = (a + b + 1) >> 1
+			q.cur = q.pred
+		}
+		if u.delta {
+			q.cur = int(u.qp)
+			x.deltas = append(x.deltas, int8(q.cur-q.pred))
+		}
+		size := 1 << u.lg >> 3
+		fill(x.qps, x.w8, px>>3, py>>3, size, size, int8(q.cur))
+		q.last = q.cur
 	}
-	if py > x.ctbY {
-		b = int(x.qps[at-x.w8])
-	}
-	q.pred = (a + b + 1) >> 1
-	q.cur, q.coded = q.pred, false
-}
-
-// endUnit notes the quantization parameter of a unit.
-func (x *encWorker) endUnit(px, py, lg int) {
-	size := 1 << lg >> 3
-	fill(x.qps, x.w8, px>>3, py>>3, size, size, int8(x.quant.cur))
-	x.quant.last = x.quant.cur
 }
 
 func (x *encWorker) splitContext(px, py, depth int) int {
@@ -122,11 +139,15 @@ func (x *encWorker) writeTree(px, py, lg, depth int) {
 		if px+size <= x.sps.w && py+size <= x.sps.h {
 			x.rec1.bin(x.splitContext(px, py, depth), b2u(split))
 		}
-		x.startGroup(px, py)
+		x.delta = deltaOpen
 	}
 	if !split {
-		x.writeUnit(px, py, &x.units[x.next])
-		x.endUnit(px, py, lg)
+		u := &x.units[x.next]
+		x.writeUnit(px, py, u)
+		x.placed = append(x.placed, placed{x: uint16(px), y: uint16(py), lg: u.lg, qp: u.qp, delta: x.delta == deltaNow})
+		if x.delta == deltaNow {
+			x.delta = deltaDone
+		}
 		x.next++
 		return
 	}
@@ -338,7 +359,7 @@ func (x *encWorker) writeTransforms(px, py int, u *unit) {
 		if u.intra || chroma {
 			r.bin(ctxCbfLuma+1, b2u(luma))
 		}
-		x.deltaQP(u, luma || chroma)
+		x.deltaQP(luma || chroma)
 		x.writeBlocks(px, py, u, 0, lg, true)
 		return
 	}
@@ -357,35 +378,43 @@ func (x *encWorker) writeTransforms(px, py int, u *unit) {
 		}
 		luma := u.tx[0][i].n > 0
 		r.bin(ctxCbfLuma, b2u(luma))
-		x.deltaQP(u, luma || coded)
+		x.deltaQP(luma || coded)
 		tx, ty := px+i&1<<lg, py+i>>1<<lg
 		x.edge(tx, ty, 1<<lg, 1<<lg, edgeTxV|edgeTxH)
 		x.writeBlocks(tx, ty, u, i, lg, lg > 2 || i == 3)
 	}
 }
 
-// deltaQP writes the quantization parameter along with the first coefficients
-// of a group.
-func (x *encWorker) deltaQP(u *unit, coded bool) {
-	q := &x.quant
-	if q.coded || !coded {
-		return
+// Whether a group of units has its quantization parameter in the stream.
+const (
+	deltaOpen = iota
+	deltaNow  // it comes with the current unit
+	deltaDone
+)
+
+// deltaQP leaves a place for the quantization parameter along with the first
+// coefficients of a group.
+func (x *encWorker) deltaQP(coded bool) {
+	if coded && x.delta == deltaOpen {
+		x.delta = deltaNow
+		x.rec1.bins = append(x.rec1.bins, binDelta)
 	}
-	q.coded = true
-	d := int(u.qp) - q.pred
-	q.cur = int(u.qp)
+}
+
+// delta codes a difference of quantization parameters.
+func (c *coder) delta(d int) {
 	n := max(d, -d)
 	for i := range min(n+1, 5) {
-		x.rec1.bin(ctxQPDelta+min(i, 1), b2u(i < n))
+		c.bin(ctxQPDelta+min(i, 1), b2u(i < n))
 	}
 	if n >= 5 {
 		v := n - 5 + 1
 		k := bits.Len(uint(v)) - 1
-		x.rec1.raw(1<<(k+1)-2, k+1)
-		x.rec1.raw(uint32(v-1<<k), k)
+		c.raw(1<<(k+1)-2, k+1)
+		c.raw(uint32(v-1<<k), k)
 	}
 	if n > 0 {
-		x.rec1.raw(b2u(d < 0), 1)
+		c.raw(b2u(d < 0), 1)
 	}
 }
 

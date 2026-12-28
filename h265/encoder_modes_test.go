@@ -63,16 +63,22 @@ func sum(list []vid.Packet) string {
 
 // The output must not depend on the number of workers, nor on the processor.
 func TestEncodeSame(t *testing.T) {
-	frames := scenes(130, 98, 40)
+	small, large := scenes(130, 98, 40), scenes(400, 330, 6)
 	for _, o := range []struct {
 		EncoderOptions
 		want string
 	}{
-		{EncoderOptions{Effort: 1}, "eb9d502a40fbef61"},
-		{EncoderOptions{Effort: 5}, "6148bbfbf3b50e0f"},
-		{EncoderOptions{Effort: 8, Quality: 14}, "94453ed2fb2855d0"},
-		{EncoderOptions{Effort: 4, Bitrate: 300_000, RateNum: 25, RateDen: 1}, "fe00e0ce2d093697"},
+		{EncoderOptions{Effort: 1}, "48fa7dfcf0fa832d"},
+		{EncoderOptions{Effort: 5}, "e2145b5749485ef9"},
+		{EncoderOptions{Effort: 8, Quality: 14}, "40d1108f4da46d9b"},
+		{EncoderOptions{Effort: 4, Bitrate: 300_000, RateNum: 25, RateDen: 1}, "26f4bfd1d5a5b080"},
+		{EncoderOptions{Effort: 3, Width: 400}, "ca87a253bc832f44"},
+		{EncoderOptions{Effort: 5, Width: 400, LowLatency: true}, "4eacf77dc9bd1b32"},
 	} {
+		frames := small
+		if o.Width > 0 {
+			frames = large
+		}
 		// Go may fuse multiplications and additions on other processors, which
 		// changes some decisions.
 		if runtime.GOARCH != "amd64" && runtime.GOARCH != "386" {

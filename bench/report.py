@@ -45,7 +45,6 @@ class H265:
         return ['-x265-params', 'log-level=error:' + ('pools=none:frame-threads=1' if cpus == 1 else f'pools={cpus}')]
 
 
-
 def sh(cmd, **env):
     r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **{k: str(v) for k, v in env.items()}})
     if r.returncode:
@@ -55,7 +54,7 @@ def sh(cmd, **env):
 
 def quality(clip, path):
     o = sh(['ffmpeg', '-hide_banner', '-threads', '1', '-i', path, '-i', f'{DIR}/{clip}.y4m', '-lavfi',
-            '[0:v]split[a][b];[1:v]split[c][d];[a][c]psnr;[b][d]ssim', '-f', 'null', '-'])
+            '[0:v]setpts=N/25/TB,split[a][b];[1:v]setpts=N/25/TB,split[c][d];[a][c]psnr;[b][d]ssim', '-f', 'null', '-'])
     return float(re.search(r'average:([\d.]+)', o)[1]), float(re.search(r'All:[\d.]+ \(([\d.]+)\)', o)[1])
 
 

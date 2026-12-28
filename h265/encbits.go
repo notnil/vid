@@ -77,8 +77,9 @@ type recorder struct {
 
 // Kinds of entries among the bins, on top of the value.
 const (
-	binRaw = 1 << 31 // the number of bits is in bits 16 to 20
-	binEnd = 1 << 30
+	binRaw   = 1 << 31 // the number of bits is in bits 16 to 20
+	binEnd   = 1 << 30
+	binDelta = 1 << 29 // the next difference of quantization parameters
 )
 
 func (r *recorder) bin(ctx int, v uint32) {
@@ -114,18 +115,22 @@ func (c *coder) start() {
 	c.low, c.rng, c.pend = 0, 510, -1 // the first bit is always zero and left out
 }
 
-// play codes what was recorded.
-func (c *coder) play(bins []uint32) {
+// play codes what was recorded and returns the differences that are left.
+func (c *coder) play(bins []uint32, deltas []int8) []int8 {
 	for _, b := range bins {
 		switch {
 		case b&binRaw != 0:
 			c.raw(b&0xFFFF, int(b>>16&31))
 		case b&binEnd != 0:
 			c.terminate(b&1 != 0)
+		case b&binDelta != 0:
+			c.delta(int(deltas[0]))
+			deltas = deltas[1:]
 		default:
 			c.bin(int(b>>1), b&1)
 		}
 	}
+	return deltas
 }
 
 func (c *coder) bin(ctx int, v uint32) {

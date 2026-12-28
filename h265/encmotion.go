@@ -49,7 +49,7 @@ type block64 = [64 * 64]uint8
 // at finds samples close to the prediction from a reference, or fills tmp with
 // them. The vector must be within limitMV.
 func (x *encWorker) at(tmp *block64, r *surface, b area, v mv) ([]uint8, int) {
-	r.wait(min(b.y+b.h+int(v.y)>>2+1, x.sps.h+reach))
+	x.await(&r.gate, min(b.y+b.h+int(v.y)>>2+1, x.sps.h+reach))
 	o := r.zero + (b.y+int(v.y)>>2)*r.line + b.x + int(v.x)>>2
 	q := &quarterAt[int(v.y)&3<<2|int(v.x)&3]
 	p := r.luma[q.a&3][o+int(q.belowA)*r.line:]
@@ -91,7 +91,7 @@ func (x *encWorker) search(r *surface, b area, pred mv, candidates []mv) (mv, in
 	loX, hiX := max(int(lo.x)>>2, -2000), min(int(hi.x)>>2, 2000)
 	// Leave room for the fraction below.
 	loY, hiY := max(int(lo.y)>>2, -500), min(int(hi.y)>>2, look.MaxDown-1)
-	r.wait(min(b.y+b.h+max(hiY, 0)+1, x.sps.h+reach))
+	x.await(&r.gate, min(b.y+b.h+max(hiY, 0)+1, x.sps.h+reach))
 	src, ss := x.source(b)
 	base := r.zero + b.y*r.line + b.x
 	cost := func(vx, vy int) int32 {

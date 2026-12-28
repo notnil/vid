@@ -3,7 +3,6 @@ package h265
 import (
 	"image"
 	"math"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +25,7 @@ type kept struct {
 //
 // The goroutine that feeds the decoder owns the fields for reference marking
 // and output. Another goroutine fills in the samples and motion; it announces
-// finished rows through progress.
+// finished rows through the gate.
 type picture struct {
 	sps *sps
 
@@ -49,37 +48,11 @@ type picture struct {
 	refs   []*picture // that the slices use
 	done   chan struct{}
 
-	users    atomic.Int32
-	progress atomic.Int32
-	waiters  atomic.Int32
-	mu       sync.Mutex
-	cond     sync.Cond
+	users atomic.Int32
+	gate  // rows of luma samples that are final
 }
 
 func (p *picture) reference() bool { return p.short || p.long }
-
-// wait returns once the rows of luma samples above row are final.
-func (p *picture) wait(row int) {
-	if p.progress.Load() >= int32(row) {
-		return
-	}
-	p.waiters.Add(1)
-	p.mu.Lock()
-	for p.progress.Load() < int32(row) {
-		p.cond.Wait()
-	}
-	p.mu.Unlock()
-	p.waiters.Add(-1)
-}
-
-func (p *picture) advance(row int) {
-	p.progress.Store(int32(row))
-	if p.waiters.Load() > 0 {
-		p.mu.Lock()
-		p.mu.Unlock() //lint:ignore SA2001 waiters are between their check and Wait
-		p.cond.Broadcast()
-	}
-}
 
 func (p *picture) finish() { p.advance(math.MaxInt32) }
 
@@ -90,7 +63,7 @@ var keptPool mem.Pool[kept]
 
 func newPicture(s *sps) *picture {
 	p := &picture{sps: s, done: make(chan struct{})}
-	p.cond.L = &p.mu
+	p.open()
 	p.users.Store(1)
 	w, h := s.w, s.h
 	for i := range 3 {

@@ -49,7 +49,7 @@ type EncoderOptions struct {
 	// MP4 and Matroska files, the default, do not.
 	StartCodes bool
 
-	// Workers limits the number of frames that are encoded at once. The
+	// Workers limits the number of goroutines that encode at once. The
 	// default is GOMAXPROCS. The output does not depend on it.
 	Workers int
 }
@@ -68,7 +68,7 @@ var efforts = [10]tuning{
 	6: {refs: 3, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 0.5, offsets: 2, splitTx: true, rect: true},
 	7: {refs: 3, span: 12, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 50, step: 4, modes: 3, settle: 0.05, offsets: 2, splitTx: true, rect: true, skipTx: true},
 	8: {refs: 4, span: 16, half: 3, quarter: 3, merge: 5, bframes: 3, ahead: 60, step: 4, modes: 4, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true},
-	9: {refs: 6, span: 24, half: 4, quarter: 4, merge: 5, bframes: 3, ahead: 60, step: 2, modes: 6, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true, fullSkip: true},
+	9: {refs: 6, span: 24, half: 4, quarter: 4, merge: 5, bframes: 3, ahead: 60, step: 2, modes: 6, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true},
 }
 
 // Encoder is an H.265 encoder for the Main profile, which has 4:2:0 color and
@@ -83,7 +83,8 @@ type Encoder struct {
 	look    look.Lookahead
 	refs    []*surface // that the decoder has, in the order of coding
 	running []*job
-	idle    []*encWorker
+	crew    *crew
+	frames  int // that are encoded at once
 	out     []vid.Packet
 	times   []time.Duration // PTS of the frames that wait
 
@@ -119,18 +120,19 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if o.Quality < 1 || o.Quality > 51 || o.Effort < 1 || o.Effort > 9 || o.Bitrate < 0 {
 		return nil, errors.New("h265: options out of range")
 	}
-	e := &Encoder{o: o, tune: efforts[o.Effort]}
+	e := &Encoder{o: o, tune: efforts[o.Effort], frames: o.Workers}
+	e.crew = newCrew(&e.tune, o.Workers)
 	if o.LowLatency {
 		e.tune.bframes, e.tune.ahead = 0, 0
-		e.o.Workers = 1
+		e.frames = 1
 	}
 	if o.Bitrate > 0 {
-		e.o.Workers = min(e.o.Workers, look.RateLag)
+		e.frames = min(e.frames, look.RateLag)
 	}
 	if err := e.makeSets(); err != nil {
 		return nil, err
 	}
-	e.look.Init(look.Options{Workers: e.o.Workers, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8, Spread: 1.3})
+	e.look.Init(look.Options{Workers: e.frames, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8, Spread: 1.3})
 	e.rate = look.Rate{Base: float64(o.Quality) + offsetAll, B: 1.5, BRef: 1, Bitrate: float64(o.Bitrate), Max: 51 + offsetAll,
 		FrameRate: float64(o.RateNum) / float64(o.RateDen), Direct: o.LowLatency}
 	e.delay = time.Duration(e.sps.reorder) * time.Second * time.Duration(o.RateDen) / time.Duration(o.RateNum)
@@ -367,7 +369,7 @@ func (e *Encoder) advance(flush bool) {
 
 // start encodes a frame, once there is a worker for it.
 func (e *Encoder) start(f *look.Frame) {
-	for len(e.running) >= e.o.Workers {
+	for len(e.running) >= e.frames {
 		e.collect()
 	}
 	// Decoding times are the presentation times in order, moved back so that
@@ -433,15 +435,11 @@ func (e *Encoder) start(f *look.Frame) {
 		cur.retain()
 		e.refs = append(e.refs, cur)
 	}
-	var x *encWorker
-	if n := len(e.idle); n > 0 {
-		x, e.idle = e.idle[n-1], e.idle[:n-1]
-	} else {
-		x = newEncWorker(&e.tune)
-	}
 	e.running = append(e.running, j)
 	run := func() {
-		x.encode(j)
+		e.crew.acquire()
+		e.crew.encode(j)
+		e.crew.release()
 		for _, l := range j.refs {
 			for _, r := range l {
 				r.release()
@@ -450,8 +448,7 @@ func (e *Encoder) start(f *look.Frame) {
 		cur.release()
 		close(j.Done)
 	}
-	j.worker = x
-	if e.o.Workers == 1 {
+	if e.frames == 1 {
 		run()
 	} else {
 		go run()
@@ -556,7 +553,6 @@ func (e *Encoder) collect() {
 	j := e.running[0]
 	<-j.Done
 	e.running = append(e.running[:0], e.running[1:]...)
-	e.idle = append(e.idle, j.worker)
 	if !e.o.StartCodes {
 		n := len(j.out) - 4
 		j.out[0], j.out[1], j.out[2], j.out[3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)

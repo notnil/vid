@@ -40,7 +40,7 @@ func TestCoder(t *testing.T) {
 		}
 		r.terminate(true)
 		c.start()
-		c.play(r.bins)
+		c.play(r.bins, nil)
 		if c.ctx != r.ctx {
 			t.Fatal("contexts differ")
 		}

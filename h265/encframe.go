@@ -29,7 +29,7 @@ type surface struct {
 
 func newSurface(s *sps, reference bool) *surface {
 	p := &picture{sps: s, done: make(chan struct{})}
-	p.cond.L = &p.mu
+	p.open()
 	x := &surface{picture: p}
 	x.line = s.w + 2*border
 	x.zero = border*x.line + border

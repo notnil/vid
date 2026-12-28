@@ -15,19 +15,18 @@ type tuning struct {
 	bframes       int
 	ahead         int // frames that the lookahead sees
 
-	rect     bool // units in two halves
-	allRefs  bool // look at all references for small units too
-	splitTx  bool // try four transforms in a unit
-	skipTx   bool // try blocks without a transform
-	step     int  // between the intra directions tried first
-	modes    int  // intra modes coded to see what they take
-	fullSkip bool // split units even if they need no residual
-	once     bool // code units with motion of their own or of a neighbor, not both
-	coarse   bool // no units of 8x8 samples
-	settle   float32
-	usual    float32 // do not divide units that cost this part of what such units do
-	deeper   int     // try no units this much larger than the neighbors
-	offsets  int     // sample adaptive offsets: 1 for reference pictures, 2 for all
+	rect    bool // units in two halves
+	allRefs bool // look at all references for small units too
+	splitTx bool // try four transforms in a unit
+	skipTx  bool // try blocks without a transform
+	step    int  // between the intra directions tried first
+	modes   int  // intra modes coded to see what they take
+	once    bool // code units with motion of their own or of a neighbor, not both
+	coarse  bool // no units of 8x8 samples
+	settle  float32
+	usual   float32 // do not divide units that cost this part of what such units do
+	deeper  int     // try no units this much larger than the neighbors
+	offsets int     // sample adaptive offsets: 1 for reference pictures, 2 for all
 }
 
 // price of errors and bits by the quantization parameter.
@@ -95,9 +94,8 @@ func (x *encWorker) treeBlock(col, row int) {
 	x.upLeft, x.upRight = col > 0 && row > 0, row > 0 && col+1 < s.ctbW
 	x.p.update(&x.rec1.ctx)
 	x.units, x.levels = x.units[:0], x.levels[:0]
-	start := x.quant
 	x.region(x.ctbX, x.ctbY, s.ctb, 0, never)
-	x.quant, x.next = start, 0
+	x.next = 0
 	x.writeTree(x.ctbX, x.ctbY, s.ctb, 0)
 }
 
@@ -120,9 +118,6 @@ func (x *encWorker) region(px, py, lg, depth int, limit float32) float32 {
 	size := 1 << lg
 	half := size >> 1
 	s := x.sps
-	if lg > 3 {
-		x.startGroup(px, py)
-	}
 	children := func(j, limit float32) float32 {
 		for i := range 4 {
 			cx, cy := px+i&1*half, py+i>>1*half
@@ -144,7 +139,7 @@ func (x *encWorker) region(px, py, lg, depth int, limit float32) float32 {
 		flag = x.p.bin[x.splitContext(px, py, depth)]
 	}
 	b := area{px, py, size, size}
-	quant, mark := x.quant, len(x.units)
+	mark := len(x.units)
 	if lg > 4 && x.tune.deeper > 0 && x.deeper(px, py, depth) {
 		n.used = [2]uint16{}
 		return children(flag[1], limit)
@@ -160,7 +155,7 @@ func (x *encWorker) region(px, py, lg, depth int, limit float32) float32 {
 		if j := children(flag[1], min(cost, limit)); j < cost {
 			return j
 		}
-		x.quant, x.units = quant, x.units[:mark]
+		x.units = x.units[:mark]
 		if *usual == 0 {
 			*usual = cost
 		}
@@ -245,7 +240,7 @@ func (x *encWorker) unit(b area, lg, depth int, limit float32) (cost float32, se
 		coded = plain
 	}
 	x.keep(n, coded, &cost)
-	if n.unit.skip && !x.tune.fullSkip && ownCost >= mergeCost && plain < x.tune.settle*float32(b.w*b.h) {
+	if n.unit.skip && ownCost >= mergeCost && plain < x.tune.settle*float32(b.w*b.h) {
 		return cost, true
 	}
 
@@ -272,7 +267,7 @@ func (x *encWorker) unit(b area, lg, depth int, limit float32) (cost float32, se
 			}
 		}
 	}
-	return cost, n.unit.skip && !x.tune.fullSkip
+	return cost, n.unit.skip
 }
 
 // keep makes the trial the best way to code a unit if it is cheaper.
@@ -710,10 +705,6 @@ func (x *encWorker) commit(b area, lg, depth int, u *unit, p *samples) {
 		x.rebuild(b, lg, u)
 	}
 	fill(x.flags, x.w4, b.x>>2, b.y>>2, size>>2, size>>2, mark)
-	if q := &x.quant; !q.coded && u.coded() {
-		q.coded, q.cur = true, int(u.qp)
-	}
-	x.endUnit(b.x, b.y, lg)
 }
 
 // rebuild adds the residual of a unit with inter prediction.

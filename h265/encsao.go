@@ -106,7 +106,7 @@ func (t *saoStats) bestBand(most int32, inv float32) (saoComponent, float32) {
 // not count.
 func (x *encWorker) chooseOffsets(row int) {
 	flag := func(i int) (off, on float32) {
-		s := x.rec1.ctx[i]
+		s := x.code.ctx[i]
 		k := &binCost[s&127]
 		return k[s&1], k[s&1^1]
 	}

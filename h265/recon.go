@@ -69,6 +69,11 @@ func (s *sps) scales(c int) (sx, sy int) {
 	return s.subX, s.subY
 }
 
+// share makes r work on the picture of another one.
+func (r *recon[T]) share(o *recon[T]) {
+	r.p, r.stride, r.planes, r.line, r.kernels = o.p, o.stride, o.planes, o.line, o.kernels
+}
+
 // keepLine copies the last line of a coding tree block, which predicts the
 // blocks below, before the filters change it.
 func (r *recon[T]) keepLine(w *worker, x, y int) {
