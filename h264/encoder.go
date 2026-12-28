@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/color"
+	"math"
 	"runtime"
 	"time"
 
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/internal/look"
+	"github.com/notnil/vid/internal/mem"
 )
 
 // EncoderOptions configure an encoder. Width and Height are required.
@@ -52,6 +54,11 @@ type EncoderOptions struct {
 	Workers int
 }
 
+// offsetAll brings sizes near the ones that other encoders have for the same
+// constant rate factor. The lookahead makes up for it, as it only lowers
+// quantizers.
+const offsetAll = 5.0
+
 var efforts = [10]tuning{
 	1: {refs: 1, span: 2, half: 1, quarter: 1, bframes: 0, ahead: 10},
 	2: {refs: 1, span: 4, half: 1, quarter: 1, bframes: 3, ahead: 20},
@@ -73,7 +80,7 @@ type Encoder struct {
 	pps  *pps
 	sets [2][]byte // the parameter sets
 
-	look    lookahead
+	look    look.Lookahead
 	refs    []*surface // that the decoder has, in the order of coding
 	running []*job
 	idle    []*encWorker
@@ -86,7 +93,7 @@ type Encoder struct {
 	nextID   int32
 	coded    int
 	input    int
-	rate     rateControl
+	rate     look.Rate
 	yuv      *image.YCbCr
 	delay    time.Duration
 	last     time.Duration
@@ -124,8 +131,12 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if err := e.makeSets(); err != nil {
 		return nil, err
 	}
-	e.look.init(e)
-	e.rate.init(e)
+	if o.Bitrate > 0 {
+		e.o.Workers = min(e.o.Workers, look.RateLag)
+	}
+	e.look.Init(look.Options{Workers: e.o.Workers, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8})
+	e.rate = look.Rate{Base: float64(o.Quality) + offsetAll, B: 1.5, BRef: 1, Bitrate: float64(o.Bitrate), Max: 51 + offsetAll,
+		FrameRate: float64(o.RateNum) / float64(o.RateDen), Direct: o.LowLatency}
 	e.delay = time.Duration(e.sps.reorder) * time.Second * time.Duration(o.RateDen) / time.Duration(o.RateNum)
 	return e, nil
 }
@@ -283,14 +294,14 @@ func (e *Encoder) Encode(f *vid.Frame) ([]vid.Packet, error) {
 		if e.yuv == nil {
 			e.yuv = image.NewYCbCr(image.Rect(0, 0, e.o.Width, e.o.Height), image.YCbCrSubsampleRatio420)
 		}
-		convert(e.yuv, f.Image)
+		look.Convert(e.yuv, f.Image)
 		m = e.yuv
 	}
-	src := newSource(m, e.sps.mbw, e.sps.mbh)
-	src.pts, src.dur, src.force, src.number = f.PTS, f.Duration, f.Key, e.input
+	src := look.NewFrame(m)
+	src.PTS, src.Dur, src.Force = f.PTS, f.Duration, f.Key
 	e.times = append(e.times, f.PTS)
 	e.input++
-	e.look.push(src)
+	e.look.Push(src)
 	e.advance(false)
 	return e.out, nil
 }
@@ -306,14 +317,14 @@ func (e *Encoder) Flush() ([]vid.Packet, error) {
 		r.release()
 	}
 	e.refs = nil
-	e.look.reset()
+	e.look.Reset()
 	return e.out, nil
 }
 
 // advance encodes the frames that the lookahead has decided about.
 func (e *Encoder) advance(flush bool) {
 	for {
-		group := e.look.next(flush)
+		group := e.look.Next(flush)
 		if group == nil {
 			break
 		}
@@ -323,7 +334,7 @@ func (e *Encoder) advance(flush bool) {
 	}
 	for len(e.running) > 0 {
 		select {
-		case <-e.running[0].done:
+		case <-e.running[0].Done:
 			e.collect()
 			continue
 		default:
@@ -336,7 +347,8 @@ func (e *Encoder) advance(flush bool) {
 }
 
 // start encodes a frame, once there is a worker for it.
-func (e *Encoder) start(f *source) {
+func (e *Encoder) start(f *look.Frame) {
+	kind := [3]int{look.KindI: sliceI, look.KindP: sliceP, look.KindB: sliceB}[f.Kind]
 	for len(e.running) >= e.o.Workers {
 		e.collect()
 	}
@@ -348,42 +360,49 @@ func (e *Encoder) start(f *source) {
 	e.coded++
 	dts := e.times[0] - e.delay
 	e.times = append(e.times[:0], e.times[1:]...)
-	if f.idr {
+	if f.Key {
 		for _, r := range e.refs {
 			r.release()
 		}
 		e.refs = e.refs[:0]
 		e.frameNum = 0
-		e.origin = f.number
+		e.origin = f.Number
 		e.idrID = (e.idrID + 1) & 0xFFFF
 	}
-	s := &slice{pps: e.pps, sps: e.sps, idr: f.idr, kind: f.kind, frameNum: e.frameNum & 255, idrID: e.idrID,
+	s := &slice{pps: e.pps, sps: e.sps, idr: f.Key, kind: kind, frameNum: e.frameNum & 255, idrID: e.idrID,
 		number: 1, spatial: true}
-	if f.refer {
+	if f.Refer {
 		s.refIDC = 2
-		if f.idr {
+		if f.Key {
 			s.refIDC = 3
-		} else if f.kind == sliceB {
+		} else if kind == sliceB {
 			s.refIDC = 1
 		}
 	}
-	order := int32(2 * (f.number - e.origin))
+	order := int32(2 * (f.Number - e.origin))
 	s.poc = order & 1023
 	e.nextID++
-	cur := newSurface(e.sps, e.nextID&(1<<28-1), f.refer)
+	cur := newSurface(e.sps, e.nextID&(1<<28-1), f.Refer)
 	cur.poc = [2]int32{order, order}
 	cur.frameNum = e.frameNum
-	j := &job{src: f, cur: cur, s: s, dts: dts, done: make(chan struct{})}
+	j := &job{src: f, cur: cur, s: s, dts: dts, Job: look.Job{Done: make(chan struct{})}}
 	e.lists(j)
-	j.hints[0], j.hints[1] = f.hint(j, 0), f.hint(j, 1)
-	e.rate.choose(e, j)
+	for l := range j.hints {
+		if len(j.refs[l]) > 0 {
+			d := int(j.cur.poc[0]-j.refs[l][0].poc[0]) / 2
+			j.hints[l] = f.Hints(l, max(d, -d))
+		}
+	}
+	qp := e.rate.Choose(&e.look, f, &j.Job)
+	j.qp = int(math.Round(min(max(qp, 1), 51)))
+	j.qps = f.Quantizers(qp)
 	s.qp = j.qp
 	if s.kind == sliceB {
 		s.dirs = newDirectTables(s, cur.picture)
 	}
 	j.header = e.sliceHeader(j)
 	if e.o.StartCodes {
-		if f.idr {
+		if f.Key {
 			for _, set := range e.sets {
 				j.prefix = append(append(j.prefix, 0, 0, 0, 1), set...)
 			}
@@ -398,7 +417,7 @@ func (e *Encoder) start(f *source) {
 			r.retain()
 		}
 	}
-	if f.refer {
+	if f.Refer {
 		if len(e.refs) == e.sps.refs {
 			e.refs[0].release()
 			e.refs = append(e.refs[:0], e.refs[1:]...)
@@ -423,7 +442,7 @@ func (e *Encoder) start(f *source) {
 			}
 		}
 		cur.release()
-		close(j.done)
+		close(j.Done)
 	}
 	j.worker = x
 	if e.o.Workers == 1 {
@@ -558,74 +577,14 @@ func (e *Encoder) reorder(w *bitWriter, j *job) {
 // collect waits for the oldest running job and returns its packet.
 func (e *Encoder) collect() {
 	j := e.running[0]
-	<-j.done
+	<-j.Done
 	e.running = append(e.running[:0], e.running[1:]...)
 	e.idle = append(e.idle, j.worker)
 	if !e.o.StartCodes {
 		n := len(j.out) - 4
 		j.out[0], j.out[1], j.out[2], j.out[3] = byte(n>>24), byte(n>>16), byte(n>>8), byte(n)
 	}
-	e.out = append(e.out, vid.Packet{Data: j.out, PTS: j.src.pts, DTS: min(j.dts, j.src.pts), Duration: j.src.dur, Key: j.src.idr})
-	refPool.Put(j.qps)
-	j.src.release()
-}
-
-// convert fills a 4:2:0 image.
-func convert(dst *image.YCbCr, m image.Image) {
-	b := m.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if s, ok := m.(*image.YCbCr); ok {
-		for y := range h {
-			copy(dst.Y[y*dst.YStride:][:w], s.Y[s.YOffset(b.Min.X, b.Min.Y+y):])
-		}
-		for y := range (h + 1) / 2 {
-			for x := range (w + 1) / 2 {
-				x0, y0 := b.Min.X+2*x, b.Min.Y+2*y
-				x1, y1 := min(x0+1, b.Max.X-1), min(y0+1, b.Max.Y-1)
-				o := [4]int{s.COffset(x0, y0), s.COffset(x1, y0), s.COffset(x0, y1), s.COffset(x1, y1)}
-				cb, cr := 2, 2
-				for _, i := range o {
-					cb += int(s.Cb[i])
-					cr += int(s.Cr[i])
-				}
-				k := y*dst.CStride + x
-				dst.Cb[k], dst.Cr[k] = uint8(cb>>2), uint8(cr>>2)
-			}
-		}
-		return
-	}
-	at := func(x, y int) (r, g, b uint8) {
-		c := color.RGBAModel.Convert(m.At(x, y)).(color.RGBA)
-		return c.R, c.G, c.B
-	}
-	switch s := m.(type) {
-	case *image.RGBA:
-		at = func(x, y int) (r, g, b uint8) {
-			p := s.Pix[s.PixOffset(x, y):][:3]
-			return p[0], p[1], p[2]
-		}
-	case *image.NRGBA:
-		if s.Opaque() {
-			at = func(x, y int) (r, g, b uint8) {
-				p := s.Pix[s.PixOffset(x, y):][:3]
-				return p[0], p[1], p[2]
-			}
-		}
-	}
-	for y := 0; y < h; y += 2 {
-		for x := 0; x < w; x += 2 {
-			cb, cr, n := 0, 0, 0
-			for i := range 4 {
-				px, py := x+i&1, y+i>>1
-				if px >= w || py >= h {
-					continue
-				}
-				l, u, v := color.RGBToYCbCr(at(b.Min.X+px, b.Min.Y+py))
-				dst.Y[py*dst.YStride+px] = l
-				cb, cr, n = cb+int(u), cr+int(v), n+1
-			}
-			k := y/2*dst.CStride + x/2
-			dst.Cb[k], dst.Cr[k] = uint8((cb+n/2)/n), uint8((cr+n/2)/n)
-		}
-	}
+	e.out = append(e.out, vid.Packet{Data: j.out, PTS: j.src.PTS, DTS: min(j.dts, j.src.PTS), Duration: j.src.Dur, Key: j.src.Key})
+	mem.Int8.Put(j.qps)
+	j.src.Release()
 }

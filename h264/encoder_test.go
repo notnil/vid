@@ -48,7 +48,7 @@ func check(t *testing.T, o EncoderOptions, frames []image.Image) (size int) {
 		c := *m
 		c.Y, c.Cb, c.Cr = slices.Clone(m.Y), slices.Clone(m.Cb), slices.Clone(m.Cr)
 		mu.Lock()
-		made[j.src.pts] = &c
+		made[j.src.PTS] = &c
 		mu.Unlock()
 	}
 	defer func() { inspect = nil }()

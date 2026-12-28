@@ -39,8 +39,6 @@ func TestEncKernels(t *testing.T) {
 			}
 		}
 		two := func(l, r int32) pair { return pair{l, r} }
-		check("sad", two(k.sad(&a, p[o:], stride)) == two(sadScalar(&a, p[o:], stride)))
-		check("satd", two(k.satd(&a, p[o:], stride)) == two(satdScalar(&a, p[o:], stride)))
 		check("satd8", two(k.satd8(&a, &b)) == two(satd8Scalar(&a, &b)))
 		check("ssd", two(k.ssd(&a, &b)) == two(ssdScalar(&a, &b)))
 		var s4, t4 [4]int32
@@ -85,9 +83,6 @@ func TestEncKernels(t *testing.T) {
 		inverse8Scalar(&e, &c8)
 		check("inverse8", d == e)
 
-		k.average(&d, p[o:], stride, a[:], 16)
-		averageScalar(&e, p[o:], stride, a[:], 16)
-		check("average", d == e)
 		k.load(&d, p[o:], stride)
 		loadScalar(&e, p[o:], stride)
 		check("load", d == e)
@@ -101,13 +96,6 @@ func TestEncKernels(t *testing.T) {
 		k.half(h[0], h[1], h[2], p, at, stride, n)
 		halfScalar(g[0], g[1], g[2], p, at, stride, n)
 		check("half", slices.Equal(h[0], g[0]) && slices.Equal(h[1], g[1]) && slices.Equal(h[2], g[2]))
-		n = 1 + r.IntN(100)
-		k.shrink(h[0][:min(n, len(h[0]))], p, p[stride*4:])
-		shrinkScalar(g[0][:min(n, len(h[0]))], p, p[stride*4:])
-		check("shrink", slices.Equal(h[0], g[0]))
-		s0, q0 := k.variance(p[o:], stride)
-		s1, q1 := varianceScalar(p[o:], stride)
-		check("variance", s0 == s1 && q0 == q1)
 	}
 }
 

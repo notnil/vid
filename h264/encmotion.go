@@ -2,7 +2,8 @@ package h264
 
 import (
 	"encoding/binary"
-	"math/bits"
+
+	"github.com/notnil/vid/internal/look"
 )
 
 // part is a partition in units of eight samples.
@@ -89,19 +90,8 @@ func (x *encWorker) satd(p part, a []uint8, stride int) int32 {
 	return s
 }
 
-// bitsMV estimates the bits of a vector difference, in 1/16.
-func bitsMV(d int32) int32 {
-	d = abs(d)
-	if d == 0 {
-		return 12
-	}
-	n := bits.Len32(uint32(d))
-	// Between powers of two, interpolate the logarithm.
-	return int32(40+32*(n-1)) + (d<<5>>(n-1) - 32)
-}
-
 func (x *encWorker) costMV(v, pred mv) int32 {
-	return (x.lambda*(bitsMV(int32(v.x)-int32(pred.x))+bitsMV(int32(v.y)-int32(pred.y))) + 2048) >> 12
+	return (x.lambda*(look.BitsMV(int32(v.x)-int32(pred.x))+look.BitsMV(int32(v.y)-int32(pred.y))) + 2048) >> 12
 }
 
 // price is the cost of a number of bits.

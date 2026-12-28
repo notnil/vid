@@ -2,17 +2,12 @@
 
 package h264
 
-import (
-	"encoding/binary"
-	"simd/archsimd"
-)
+import "simd/archsimd"
 
 func vectorizeEnc(k *encKernels) {
 	if !archsimd.X86.AVX2() {
 		return
 	}
-	k.sad = sadVector
-	k.satd = satdVector
 	k.satd4 = satd4Vector
 	k.satd8 = satd8Vector
 	k.ssd = ssdVector
@@ -22,26 +17,7 @@ func vectorizeEnc(k *encKernels) {
 	k.inverse8 = inverse8Vector
 	k.quant = quantVector
 	k.scale = scaleVector
-	k.average = averageVector
 	k.half = halfVector
-	k.shrink = shrinkVector
-	k.variance = varianceVector
-}
-
-// twoRows loads two rows of 16 bytes.
-func twoRows(a, b *[16]uint8) u8 {
-	return u8{}.SetLo(archsimd.LoadUint8x16Array(a)).SetHi(archsimd.LoadUint8x16Array(b))
-}
-
-func sadVector(src *rows, ref []uint8, stride int) (l, r int32) {
-	var t [4]uint64
-	d := func(y int) archsimd.Uint64x4 {
-		s := archsimd.LoadUint8x32Array((*[32]uint8)(src[16*y:]))
-		return s.SumOf8AbsDiff(twoRows(bytesAt(ref, y*stride), bytesAt(ref, (y+1)*stride)))
-	}
-	d(0).Add(d(2)).Add(d(4)).Add(d(6)).StoreArray(&t)
-	archsimd.ClearAVXUpperBits()
-	return int32(t[0] + t[2]), int32(t[1] + t[3])
 }
 
 // butterfly is the Hadamard transform of four values.
@@ -84,15 +60,6 @@ func satdRows(a, b, c, d i16) i16 {
 	a, b, c, d = turn4(butterfly(a, b, c, d))
 	s, t, u, v := a.Add(b), a.Sub(b), c.Add(d), c.Sub(d)
 	return s.Abs().Max(u.Abs()).Add(t.Abs().Max(v.Abs()))
-}
-
-func satdVector(src *rows, ref []uint8, stride int) (l, r int32) {
-	d := func(y int) i16 { return widen(bytesAt(src[:], 16*y)).Sub(widen(bytesAt(ref, y*stride))) }
-	s := satdRows(d(0), d(1), d(2), d(3)).Add(satdRows(d(4), d(5), d(6), d(7))).DotProductPairs(splat(1))
-	var t [8]int32
-	s.StoreArray(&t)
-	archsimd.ClearAVXUpperBits()
-	return t[0] + t[1] + t[2] + t[3], t[4] + t[5] + t[6] + t[7]
 }
 
 func satd4Vector(a, b *strip, out *[4]int32) {
@@ -252,14 +219,6 @@ func scaleVector(c, level *[16]int16, factor *[16]int16) {
 	archsimd.ClearAVXUpperBits()
 }
 
-func averageVector(dst *rows, a []uint8, as int, b []uint8, bs int) {
-	for y := 0; y < 8; y += 2 {
-		twoRows(bytesAt(a, y*as), bytesAt(a, (y+1)*as)).Average(twoRows(bytesAt(b, y*bs), bytesAt(b, (y+1)*bs))).
-			StoreArray((*[32]uint8)(dst[16*y:]))
-	}
-	archsimd.ClearAVXUpperBits()
-}
-
 func halfVector(right, below, both, p []uint8, o, stride, n int) {
 	const chunk = 128
 	var t [chunk + 32]int16 // the vertical filter, from two samples to the left
@@ -294,32 +253,4 @@ func halfVector(right, below, both, p []uint8, o, stride, n int) {
 		}
 	}
 	archsimd.ClearAVXUpperBits()
-}
-
-func shrinkVector(dst, a, b []uint8) {
-	x := 0
-	for ; x+16 <= len(dst); x += 16 {
-		v := archsimd.LoadUint8x32Array((*[32]uint8)(a[2*x:])).Average(archsimd.LoadUint8x32Array((*[32]uint8)(b[2*x:]))).AsUint16x16()
-		v = v.And(splat(255).ToBits()).Average(v.ShiftAllRight(8))
-		var t [4]uint64
-		v.ReshapeToUint8s().PermuteOrZeroGrouped(mask(&packLo)).ReshapeToUint64s().StoreArray(&t)
-		binary.LittleEndian.PutUint64(dst[x:], t[0])
-		binary.LittleEndian.PutUint64(dst[x+8:], t[2])
-	}
-	archsimd.ClearAVXUpperBits()
-	shrinkScalar(dst[x:], a[2*x:], b[2*x:])
-}
-
-func varianceVector(p []uint8, stride int) (sum, square [2]uint32) {
-	s, q := i16{}, i32{}
-	for y := range 8 {
-		v := widen(bytesAt(p, y*stride))
-		s, q = s.Add(v), q.Add(v.DotProductPairs(v))
-	}
-	var t [2][8]int32
-	s.DotProductPairs(splat(1)).StoreArray(&t[0])
-	q.StoreArray(&t[1])
-	archsimd.ClearAVXUpperBits()
-	add := func(v []int32) uint32 { return uint32(v[0] + v[1] + v[2] + v[3]) }
-	return [2]uint32{add(t[0][:4]), add(t[0][4:])}, [2]uint32{add(t[1][:4]), add(t[1][4:])}
 }

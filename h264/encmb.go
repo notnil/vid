@@ -1,6 +1,10 @@
 package h264
 
-import "math/bits"
+import (
+	"math/bits"
+
+	"github.com/notnil/vid/internal/look"
+)
 
 // tuning is how much effort the encoder makes.
 type tuning struct {
@@ -31,7 +35,7 @@ type encWorker struct {
 	tune   *tuning
 	e      binEncoder // the output
 	count  binEncoder // for estimates
-	src    *source
+	src    *look.Frame
 	cur    *surface
 	refs   [2][]*surface
 	number int
@@ -103,9 +107,13 @@ func (x *encWorker) setQP(qp int) {
 func (x *encWorker) loadSource() {
 	w := 16 * x.mbw
 	o := 16*x.mby*w + 16*x.mbx
-	x.k.load((*rows)(x.srcY[:]), x.src.y[o:], w)
-	x.k.load((*rows)(x.srcY[128:]), x.src.y[o+8*w:], w)
-	x.k.load(&x.srcC, x.src.uv[8*x.mby*w+16*x.mbx:], w)
+	x.k.load((*rows)(x.srcY[:]), x.src.Y[o:], w)
+	x.k.load((*rows)(x.srcY[128:]), x.src.Y[o+8*w:], w)
+	for y := range 8 {
+		o := (8*x.mby+y)*w/2 + 8*x.mbx
+		*(*[8]uint8)(x.srcC[16*y:]) = *(*[8]uint8)(x.src.U[o:])
+		*(*[8]uint8)(x.srcC[16*y+8:]) = *(*[8]uint8)(x.src.V[o:])
+	}
 }
 
 // decimate4 and decimate8 are the values of single coefficients of one after a

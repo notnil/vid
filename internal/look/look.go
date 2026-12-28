@@ -1,15 +1,19 @@
-package h264
+// Package look analyzes frames before an encoder codes them. It decides which
+// kinds of pictures they become and how to spread quality, by motion search at
+// half the size. The encoders of all codecs share it.
+package look
 
 import (
 	"math"
-
+	"math/bits"
 	"sync/atomic"
+	"time"
 
 	"github.com/notnil/vid/internal/mem"
 )
 
 // lowres is a frame at half the size, and what motion search at that size
-// says about it. A block of 8x8 samples stands for a macroblock.
+// says about it. A block of 8x8 samples stands for a block.
 type lowres struct {
 	users  atomic.Int32
 	ready  chan struct{} // closed once the samples are there
@@ -33,7 +37,7 @@ type lowres struct {
 }
 
 type motion struct {
-	mvs   []mv // in quarter samples of the full size
+	MVs   []MV // in quarter samples of the full size
 	cost  []uint16
 	sum   int64 // of all blocks, adjusted for the quantizer
 	plain int64
@@ -46,10 +50,16 @@ type pairCost struct {
 	sum  int64
 }
 
+// MaxDown is how far below its place a block may point, in samples. Encoders
+// work on several frames at once, and one can only use the finished rows of
+// another.
+const MaxDown = 64
+
 const lowBorder = 24
 
 var (
 	costPool  mem.Pool[uint16]
+	mvPool    mem.Pool[MV]
 	floatPool mem.Pool[float32]
 )
 
@@ -64,7 +74,7 @@ func (l *lowres) release() {
 	floatPool.Put(l.tree)
 	for _, from := range l.from {
 		for _, m := range from {
-			mvPool.Put(m.mvs)
+			mvPool.Put(m.MVs)
 			costPool.Put(m.cost)
 		}
 	}
@@ -75,42 +85,54 @@ func (l *lowres) release() {
 	l.pixels, l.intra, l.adjust, l.scale, l.tree, l.from, l.both = nil, nil, nil, nil, nil, [2][]motion{}, nil
 }
 
-// hint returns the vectors of a list for the first reference of a picture.
-func (f *source) hint(j *job, l int) []mv {
-	if len(j.refs[l]) == 0 || f.look == nil {
+// Hints returns the motion of each block of 16x16 samples from the frame at a
+// distance before it, or after it for list 1. It returns nil if that is not
+// known.
+func (f *Frame) Hints(list, distance int) []MV {
+	if distance < 1 || distance > len(f.look.from[list]) {
 		return nil
 	}
-	d := int(j.cur.poc[0]-j.refs[l][0].poc[0]) / 2
-	if d < 0 {
-		d = -d
-	}
-	if d > len(f.look.from[l]) {
-		return nil
-	}
-	return f.look.from[l][d-1].mvs
+	return f.look.from[list][distance-1].MVs
 }
 
-type lookahead struct {
-	e      *Encoder
-	k      encKernels
-	recent []*source // the last frames that came in, the newest at the end
-	queue  []*source
-	anchor *source // the last frame before the queue that is not a B frame
-	since  int     // frames since the last key frame
+// Options tell a Lookahead what the encoder does.
+type Options struct {
+	Workers     int
+	BFrames     int // the largest number in a row
+	Ahead       int // frames to see before a decision
+	KeyInterval int
+
+	// Tree is how much to lower the quantizer where later frames profit.
+	Tree float32
+}
+
+// Lookahead decides about frames in the order in which they are shown.
+type Lookahead struct {
+	o      Options
+	k      Kernels
+	count  int // frames so far, with their times
+	first  time.Duration
+	last   time.Duration
+	recent []*Frame // the last frames that came in, the newest at the end
+	queue  []*Frame
+	anchor *Frame // the last frame before the queue that is not a B frame
+	since  int    // frames since the last key frame
 	slots  chan struct{}
 	reach  int
 }
 
-func (l *lookahead) init(e *Encoder) {
-	l.e = e
-	l.k = newEncKernels()
-	l.reach = e.tune.bframes + 1
-	if e.o.Workers > 1 {
-		l.slots = make(chan struct{}, e.o.Workers)
+// Init prepares a Lookahead for its first frame.
+func (l *Lookahead) Init(o Options) {
+	l.o = o
+	l.k = NewKernels()
+	l.reach = o.BFrames + 1
+	if o.Workers > 1 {
+		l.slots = make(chan struct{}, o.Workers)
 	}
 }
 
-func (l *lookahead) reset() {
+// Reset forgets the frames so far, once Next has returned them all.
+func (l *Lookahead) Reset() {
 	for _, f := range l.recent {
 		f.look.release()
 	}
@@ -121,11 +143,17 @@ func (l *lookahead) reset() {
 	}
 }
 
-// push adds a frame and starts to analyze it.
-func (l *lookahead) push(f *source) {
-	x := &lowres{w: f.mbw, h: f.mbh, ready: make(chan struct{}), done: make(chan struct{})}
+// Push adds a frame and starts to analyze it.
+func (l *Lookahead) Push(f *Frame) {
+	if l.count == 0 {
+		l.first = f.PTS
+	}
+	l.last = f.PTS
+	f.Number = l.count
+	l.count++
+	x := &lowres{w: f.W, h: f.H, ready: make(chan struct{}), done: make(chan struct{})}
 	x.users.Store(1)
-	f.look = x
+	f.look, f.tree = x, l.o.Tree
 	n := min(l.reach, len(l.recent))
 	past := make([]*lowres, n) // nearest first
 	for i := range past {
@@ -147,7 +175,7 @@ func (l *lookahead) push(f *source) {
 		s.k = &l.k
 		for i, p := range past {
 			x.from[0][i] = s.motion(x, p)
-			if i < l.e.tune.bframes {
+			if i < l.o.BFrames {
 				p.from[1][i] = s.motion(p, x)
 			}
 		}
@@ -177,29 +205,35 @@ func (l *lookahead) push(f *source) {
 }
 
 // prepare makes the small picture and the costs that need no other frame.
-func (x *lowres) prepare(k *encKernels, f *source) {
+func (x *lowres) prepare(k *Kernels, f *Frame) {
 	w, h := 8*x.w, 8*x.h
 	x.stride = w + 2*lowBorder
 	x.zero = lowBorder*x.stride + lowBorder
 	x.pixels = mem.Bytes.Get(x.stride*(h+2*lowBorder) + margin)
 	for y := range h {
 		o := x.zero + y*x.stride
-		k.shrink(x.pixels[o:][:w], f.y[2*y*2*w:], f.y[(2*y+1)*2*w:])
+		k.Shrink(x.pixels[o:][:w], f.Y[2*y*2*w:], f.Y[(2*y+1)*2*w:])
 	}
-	extend(x.pixels, x.zero, x.stride, w, lowBorder, 0, h)
-	repeat(x.pixels, x.zero, x.stride, 0, -1, lowBorder)
-	repeat(x.pixels, x.zero, x.stride, h-1, 1, lowBorder)
+	Extend(x.pixels, x.zero, x.stride, w, lowBorder, 0, h)
+	Repeat(x.pixels, x.zero, x.stride, 0, -1, lowBorder)
+	Repeat(x.pixels, x.zero, x.stride, h-1, 1, lowBorder)
 
 	n := x.w * x.h
 	x.adjust, x.scale, x.tree = floatPool.Get(n), floatPool.Get(n), floatPool.Get(n)
 	x.intra = costPool.Get(n)
 	x.both = map[[2]int]*pairCost{}
+	var both Rows
 	for y := range x.h {
 		for i := range x.w {
 			o := 16*y*2*w + 16*i
-			s0, q0 := k.variance(f.y[o:], 2*w)
-			s1, q1 := k.variance(f.y[o+16*w:], 2*w)
-			c, q := k.variance(f.uv[8*y*2*w+16*i:], 2*w)
+			s0, q0 := k.Variance(f.Y[o:], 2*w)
+			s1, q1 := k.Variance(f.Y[o+16*w:], 2*w)
+			for j := range 8 {
+				p := (8*y+j)*w + 8*i
+				*(*[8]uint8)(both[16*j:]) = *(*[8]uint8)(f.U[p:])
+				*(*[8]uint8)(both[16*j+8:]) = *(*[8]uint8)(f.V[p:])
+			}
+			c, q := k.Variance(both[:], 16)
 			sum := uint64(s0[0]) + uint64(s0[1]) + uint64(s1[0]) + uint64(s1[1])
 			square := uint64(q0[0]) + uint64(q0[1]) + uint64(q1[0]) + uint64(q1[1])
 			energy := square - sum*sum>>8
@@ -226,15 +260,15 @@ const textureShare = 0.85
 const pairWeight = 0.6
 
 // block copies a small block to the left half of the buffer.
-func (x *lowres) block(dst *rows, bx, by int) {
+func (x *lowres) block(dst *Rows, bx, by int) {
 	o := x.zero + 8*by*x.stride + 8*bx
 	for y := range 8 {
 		*(*[8]uint8)(dst[16*y:]) = *(*[8]uint8)(x.pixels[o+y*x.stride:])
 	}
 }
 
-func (x *lowres) intraCosts(k *encKernels) {
-	var src, a, b rows
+func (x *lowres) intraCosts(k *Kernels) {
+	var src, a, b Rows
 	p, s := x.pixels, x.stride
 	for by := range x.h {
 		for bx := range x.w {
@@ -258,8 +292,8 @@ func (x *lowres) intraCosts(k *encKernels) {
 					b[16*y+8+i] = uint8(v)
 				}
 			}
-			c0, c1 := k.satd(&src, a[:], 16)
-			c2, c3 := k.satd(&src, b[:], 16)
+			c0, c1 := k.SATD(&src, a[:], 16)
+			c2, c3 := k.SATD(&src, b[:], 16)
 			c := uint16(min(min(c0, c1, c2, c3)+6, 65535))
 			at := by*x.w + bx
 			x.intra[at] = c
@@ -271,53 +305,53 @@ func (x *lowres) intraCosts(k *encKernels) {
 
 // lowSearch looks for motion in small pictures.
 type lowSearch struct {
-	k    *encKernels
-	src  rows
-	tmp  rows
-	tmp2 rows
+	k    *Kernels
+	src  Rows
+	tmp  Rows
+	tmp2 Rows
 }
 
 // ref returns the samples at a position in halves of the small picture.
-func (s *lowSearch) ref(tmp *rows, r *lowres, bx, by, x, y int) ([]uint8, int) {
+func (s *lowSearch) ref(tmp *Rows, r *lowres, bx, by, x, y int) ([]uint8, int) {
 	o := r.zero + (8*by+y>>1)*r.stride + 8*bx + x>>1
 	if (x|y)&1 == 0 {
 		return r.pixels[o:], r.stride
 	}
-	s.k.average(tmp, r.pixels[o:], r.stride, r.pixels[o+y&1*r.stride+x&1:], r.stride)
+	s.k.Average(tmp, r.pixels[o:], r.stride, r.pixels[o+y&1*r.stride+x&1:], r.stride)
 	return tmp[:], 16
 }
 
 // motion finds the motion of f from r.
 func (s *lowSearch) motion(f, r *lowres) motion {
 	n := f.w * f.h
-	m := motion{mvs: mvPool.Get(n), cost: costPool.Get(n)}
+	m := motion{MVs: mvPool.Get(n), cost: costPool.Get(n)}
 	for by := range f.h {
 		for bx := range f.w {
 			i := by*f.w + bx
 			f.block(&s.src, bx, by)
 			loX, hiX := -8*bx-lowBorder+8, 8*(f.w-bx)+lowBorder-18
-			loY, hiY := max(-8*by-lowBorder+8, -100), min(8*(f.h-by)+lowBorder-10, maxDown/2-2)
-			var pred, a, b, c mv
+			loY, hiY := max(-8*by-lowBorder+8, -100), min(8*(f.h-by)+lowBorder-10, MaxDown/2-2)
+			var pred, a, b, c MV
 			if bx > 0 {
-				a = m.mvs[i-1]
+				a = m.MVs[i-1]
 			}
 			if by > 0 {
-				b = m.mvs[i-f.w]
+				b = m.MVs[i-f.w]
 				if bx+1 < f.w {
-					c = m.mvs[i-f.w+1]
+					c = m.MVs[i-f.w+1]
 				}
 			}
-			pred = mv{median(a.x, b.x, c.x), median(a.y, b.y, c.y)}
+			pred = MV{median(a.X, b.X, c.X), median(a.Y, b.Y, c.Y)}
 			price := func(x, y int) int32 {
-				return (bitsMV(int32(8*x-int(pred.x))) + bitsMV(int32(8*y-int(pred.y)))) >> 4
+				return (BitsMV(int32(8*x-int(pred.X))) + BitsMV(int32(8*y-int(pred.Y)))) >> 4
 			}
 			cost := func(x, y int) int32 {
-				l, _ := s.k.sad(&s.src, r.pixels[r.zero+(8*by+y)*r.stride+8*bx+x:], r.stride)
+				l, _ := s.k.SAD(&s.src, r.pixels[r.zero+(8*by+y)*r.stride+8*bx+x:], r.stride)
 				return l + price(x, y)
 			}
 			x, y, best := 0, 0, cost(0, 0)
-			for _, v := range [4]mv{pred, a, b, c} {
-				vx, vy := min(max((int(v.x)+4)>>3, loX), hiX), min(max((int(v.y)+4)>>3, loY), hiY)
+			for _, v := range [4]MV{pred, a, b, c} {
+				vx, vy := min(max((int(v.X)+4)>>3, loX), hiX), min(max((int(v.Y)+4)>>3, loY), hiY)
 				if vx|vy == 0 || vx == x && vy == y {
 					continue
 				}
@@ -328,7 +362,7 @@ func (s *lowSearch) motion(f, r *lowres) motion {
 			if best > 16 {
 				for range 8 {
 					cx, cy := x, y
-					for _, h := range square[:4] {
+					for _, h := range square {
 						vx, vy := cx+h[0], cy+h[1]
 						if vx < loX || vx > hiX || vy < loY || vy > hiY {
 							continue
@@ -345,19 +379,19 @@ func (s *lowSearch) motion(f, r *lowres) motion {
 			// Halves.
 			half := func(x, y int) int32 {
 				p, stride := s.ref(&s.tmp, r, bx, by, x, y)
-				l, _ := s.k.satd(&s.src, p, stride)
-				return l + (bitsMV(int32(4*x-int(pred.x)))+bitsMV(int32(4*y-int(pred.y))))>>4
+				l, _ := s.k.SATD(&s.src, p, stride)
+				return l + (BitsMV(int32(4*x-int(pred.X)))+BitsMV(int32(4*y-int(pred.Y))))>>4
 			}
 			hx, hy := 2*x, 2*y
 			best = half(hx, hy)
 			if best > 16 {
-				for _, h := range square[:4] {
+				for _, h := range square {
 					if k := half(2*x+h[0], 2*y+h[1]); k < best {
 						hx, hy, best = 2*x+h[0], 2*y+h[1], k
 					}
 				}
 			}
-			m.mvs[i] = mv{int16(4 * hx), int16(4 * hy)}
+			m.MVs[i] = MV{int16(4 * hx), int16(4 * hy)}
 			k := uint16(min(best, 65535))
 			m.cost[i] = k
 			k = min(k, f.intra[i])
@@ -370,7 +404,7 @@ func (s *lowSearch) motion(f, r *lowres) motion {
 
 // pair returns the cost of f between references at the distances d0 before
 // and d1 after it.
-func (l *lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
+func (l *Lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
 	key := [2]int{d0, d1}
 	if p := f.both[key]; p != nil {
 		return p
@@ -379,7 +413,7 @@ func (l *lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
 	p := &pairCost{cost: costPool.Get(n), use: mem.Bytes.Get(n)}
 	a, b := &f.from[0][d0-1], &f.from[1][d1-1]
 	s := lowSearch{k: &l.k}
-	var m rows
+	var m Rows
 	for by := range f.h {
 		for bx := range f.w {
 			i := by*f.w + bx
@@ -389,10 +423,10 @@ func (l *lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
 			}
 			if c > 16 {
 				f.block(&s.src, bx, by)
-				p0, s0 := s.ref(&s.tmp, before, bx, by, int(a.mvs[i].x)/4, int(a.mvs[i].y)/4)
-				p1, s1 := s.ref(&s.tmp2, after, bx, by, int(b.mvs[i].x)/4, int(b.mvs[i].y)/4)
-				l.k.average(&m, p0, s0, p1, s1)
-				v, _ := l.k.satd(&s.src, m[:], 16)
+				p0, s0 := s.ref(&s.tmp, before, bx, by, int(a.MVs[i].X)/4, int(a.MVs[i].Y)/4)
+				p1, s1 := s.ref(&s.tmp2, after, bx, by, int(b.MVs[i].X)/4, int(b.MVs[i].Y)/4)
+				l.k.Average(&m, p0, s0, p1, s1)
+				v, _ := l.k.SATD(&s.src, m[:], 16)
 				if v += 4; v < int32(c) {
 					c, use = uint16(v), 3
 				}
@@ -408,28 +442,28 @@ func (l *lookahead) pair(f, before, after *lowres, d0, d1 int) *pairCost {
 	return p
 }
 
-// next returns the frames to encode, in that order, or nil if it needs to see
+// Next returns the frames to encode, in that order, or nil if it needs to see
 // more of them first.
-func (l *lookahead) next(flush bool) []*source {
-	if len(l.queue) == 0 || !flush && len(l.queue) <= l.e.tune.ahead {
+func (l *Lookahead) Next(flush bool) []*Frame {
+	if len(l.queue) == 0 || !flush && len(l.queue) <= l.o.Ahead {
 		return nil
 	}
 	for _, f := range l.queue {
 		<-f.look.done
 	}
-	key := l.e.o.KeyInterval
+	key := l.o.KeyInterval
 	first := l.queue[0]
-	if l.anchor == nil || first.force || l.since >= key || l.cut(first, l.anchor, 1) {
-		first.kind, first.idr, first.refer = sliceI, true, true
+	if l.anchor == nil || first.Force || l.since >= key || l.cut(first, l.anchor, 1) {
+		first.Kind, first.Key, first.Refer = KindI, true, true
 		l.since = 1
 		l.settle(1)
 		l.plan(first, nil)
-		return []*source{first}
+		return []*Frame{first}
 	}
 	// Groups that end with a P frame, over all that is known.
 	limit := min(len(l.queue), key-l.since)
 	for i := 1; i < limit; i++ {
-		if l.queue[i].force || l.cut(l.queue[i], l.queue[i-1], 1) {
+		if l.queue[i].Force || l.cut(l.queue[i], l.queue[i-1], 1) {
 			limit = i
 			break
 		}
@@ -439,17 +473,17 @@ func (l *lookahead) next(flush bool) []*source {
 	l.since += n
 	prev := l.anchor
 	last := g[n-1]
-	last.kind, last.refer = sliceP, true
-	out := []*source{last}
+	last.Kind, last.Refer = KindP, true
+	out := []*Frame{last}
 	middle := -1
 	if n > 2 {
 		middle = (n - 1) / 2
-		g[middle].kind, g[middle].refer = sliceB, true
+		g[middle].Kind, g[middle].Refer = KindB, true
 		out = append(out, g[middle])
 	}
 	for i, f := range g[:n-1] {
 		if i != middle {
-			f.kind = sliceB
+			f.Kind = KindB
 			out = append(out, f)
 		}
 	}
@@ -461,7 +495,7 @@ func (l *lookahead) next(flush bool) []*source {
 }
 
 // settle removes frames from the queue. The last one is the next anchor.
-func (l *lookahead) settle(n int) {
+func (l *Lookahead) settle(n int) {
 	if l.anchor != nil {
 		l.anchor.look.release()
 	}
@@ -472,10 +506,10 @@ func (l *lookahead) settle(n int) {
 
 // cut reports if a new scene starts at f, which is d frames after the other
 // one.
-func (l *lookahead) cut(f, before *source, d int) bool {
+func (l *Lookahead) cut(f, before *Frame, d int) bool {
 	inter, intra := f.look.from[0][d-1].plain, f.look.intraPlain
 	// Right after a key frame it takes more to start another.
-	since, key := float64(f.number-before.number+l.since), float64(l.e.o.KeyInterval)
+	since, key := float64(f.Number-before.Number+l.since), float64(l.o.KeyInterval)
 	bias, few := 0.1, max(key/10, 1)
 	if since < few {
 		bias = max(bias*since/few, 0.025)
@@ -487,7 +521,7 @@ func (l *lookahead) cut(f, before *source, d int) bool {
 
 // group chooses the length of the next group among the first n frames of the
 // queue: the first step of the cheapest way through all of them.
-func (l *lookahead) group(n int) int {
+func (l *Lookahead) group(n int) int {
 	most := min(l.reach, n)
 	if most == 1 {
 		return 1
@@ -520,15 +554,15 @@ func (l *lookahead) group(n int) int {
 	return i
 }
 
-// plan sets the quantizers of the macroblocks of frames that are about to be
+// plan sets the quantizers of the blocks of frames that are about to be
 // encoded: lower ones where later frames refer to them.
-func (l *lookahead) plan(prev *source, group []*source) {
-	frames := append([]*source{prev}, group...)
+func (l *Lookahead) plan(prev *Frame, group []*Frame) {
+	frames := append([]*Frame{prev}, group...)
 	have := len(frames)
 	frames = append(frames, l.queue...)
 	limit := len(frames)
 	for i := have; i < limit; i++ {
-		if frames[i].force || l.cut(frames[i], frames[i-1], 1) {
+		if frames[i].Force || l.cut(frames[i], frames[i-1], 1) {
 			limit = i
 		}
 	}
@@ -601,9 +635,9 @@ func (x *lowres) share(cost []uint16, use []uint8, before, after *lowres, d0, d1
 			if u>>l&1 == 0 {
 				continue
 			}
-			v := x.from[l][dist[l]-1].mvs[i]
-			// Where the block comes from, in 1/64 macroblocks.
-			px, py := 64*bx+int(v.x), 64*by+int(v.y)
+			v := x.from[l][dist[l]-1].MVs[i]
+			// Where the block comes from, in 1/64 blocks.
+			px, py := 64*bx+int(v.X), 64*by+int(v.Y)
 			qx, qy := px>>6, py>>6
 			fx, fy := float32(px&63)/64, float32(py&63)/64
 			put := func(qx, qy int, s float32) {
@@ -619,14 +653,16 @@ func (x *lowres) share(cost []uint16, use []uint8, before, after *lowres, d0, d1
 	}
 }
 
-// quantizers rounds the quantizer of each macroblock around qp.
-func (x *lowres) quantizers(qp float64) []int8 {
-	q := refPool.Get(x.w * x.h)
+// Quantizers returns the quantizer of each block of 16x16 samples, around qp
+// and between 1 and 51, on the scale of H.264. It comes from mem.Int8.
+func (f *Frame) Quantizers(qp float64) []int8 {
+	x := f.look
+	q := mem.Int8.Get(x.w * x.h)
 	for i := range q {
 		v := float32(qp) + textureShare*x.adjust[i]
 		if x.tree[i] > 0 {
 			own := float32(x.intra[i]) * x.scale[i]
-			v -= treeStrength * log2(1+x.tree[i]/own)
+			v -= f.tree * log2(1+x.tree[i]/own)
 		}
 		q[i] = int8(min(max(int(v+100.5)-100, 1), 51))
 	}
@@ -640,3 +676,20 @@ func log2(v float32) float32 {
 	m := math.Float32frombits(b&(1<<23-1) | 127<<23)
 	return float32(e) + (-0.33582878*m+2)*m - 1.65871022
 }
+
+func abs(v int32) int32 { return max(v, -v) }
+
+func median(a, b, c int16) int16 { return max(min(a, b), min(max(a, b), c)) }
+
+// BitsMV estimates the bits of a vector difference, in 1/16.
+func BitsMV(d int32) int32 {
+	d = abs(d)
+	if d == 0 {
+		return 12
+	}
+	n := bits.Len32(uint32(d))
+	// Between powers of two, interpolate the logarithm.
+	return int32(40+32*(n-1)) + (d<<5>>(n-1) - 32)
+}
+
+var square = [4][2]int{{0, -1}, {-1, 0}, {1, 0}, {0, 1}}

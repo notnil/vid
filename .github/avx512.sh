@@ -6,11 +6,12 @@ set -e
 export GOEXPERIMENT=simd GOARCH=amd64
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-for pkg in h264 h265 mp4 y4m; do
-	go test -c -o "$dir/$pkg" "./$pkg"
-	go tool objdump -s 'notnil/vid' "$dir/$pkg"
-done | awk '/^TEXT/ { fn = $2 }
-	$1 ~ /\.go:/ && $3 ~ /^62/ && $4 != "?" { print fn, $1, $4; bad = 1 }
-	END { exit bad }' | sort -u >"$dir/found"
+for pkg in h264 h265 internal/look internal/fdct mp4 y4m; do
+	out=$dir/$(basename "$pkg")
+	go test -c -o "$out" "./$pkg"
+	go tool objdump -s 'notnil/vid' "$out" >>"$dir/code"
+done
+awk '/^TEXT/ { fn = $2 }
+	$1 ~ /\.go:/ && $3 ~ /^62/ && $4 != "?" { print fn, $1, $4 }' "$dir/code" | sort -u >"$dir/found"
 cat "$dir/found"
 test ! -s "$dir/found"

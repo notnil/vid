@@ -29,11 +29,10 @@ type recon[T sample] struct {
 	wide [2][64 * 64]int32        // the same for very deep samples
 	edge [(64 + 7) * edgeStride]T // blocks that reach over the edge of a picture
 
-	strengths [4]uint8
-	beta, tc  [4]int32
-	above     [3][]T // the line before the next ones to offset, unchanged
-	buf       []T
-	offsets   [5]int16
+	beta, tc [4]int32
+	above    [3][]T // the line before the next ones to offset, unchanged
+	buf      []T
+	offsets  [5]int16
 }
 
 const (

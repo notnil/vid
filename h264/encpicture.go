@@ -1,24 +1,26 @@
 package h264
 
-import "time"
+import (
+	"time"
+
+	"github.com/notnil/vid/internal/look"
+)
 
 // job is a picture to encode.
 type job struct {
-	src    *source
+	look.Job
+	src    *look.Frame
 	cur    *surface
 	s      *slice
 	refs   [2][]*surface
 	qp     int
-	base   float64 // from rate control
-	qps    []int8  // of each macroblock, or nil
-	prefix []byte  // what comes before the slice
-	header []byte  // of the slice, without emulation prevention
-	hints  [2][]mv
+	qps    []int8 // of each macroblock, or nil
+	prefix []byte // what comes before the slice
+	header []byte // of the slice, without emulation prevention
+	hints  [2][]look.MV
 
 	dts    time.Duration
 	out    []byte
-	size   int // of the packet, once it is done
-	done   chan struct{}
 	worker *encWorker
 }
 
@@ -81,7 +83,7 @@ func (x *encWorker) encode(j *job) {
 		inspect(j)
 	}
 	j.out = appendEscaped(append(make([]byte, 0, len(j.prefix)+len(x.e.out)+len(x.e.out)/64+16), j.prefix...), x.e.out)
-	j.size = len(j.out)
+	j.Size = len(j.out)
 	x.src, x.cur, x.s, x.pic, x.refs = nil, nil, nil, nil, [2][]*surface{}
 }
 
@@ -90,7 +92,7 @@ func (x *encWorker) hints(j *job) {
 	for _, h := range j.hints {
 		v := mv{}
 		if h != nil {
-			v = h[x.xy]
+			v = mv{h[x.xy].X, h[x.xy].Y}
 		}
 		x.hint = append(x.hint, v)
 	}
