@@ -106,6 +106,8 @@ type Options struct {
 	// formats that can send it ahead of time without showing it. The others
 	// refer to it. There are no B frames then.
 	Long int
+	// Loose is how many frames shorter, at most and plus one, they may be.
+	Loose int
 	// Around is how many frames After returns.
 	Around int
 
@@ -513,7 +515,7 @@ func (l *Lookahead) Next(flush bool) []*Frame {
 		}
 	}
 	if l.o.Long > 1 {
-		return l.long(limit)
+		return l.long(limit, flush || limit < len(l.queue))
 	}
 	n := l.group(limit)
 	g := l.queue[:n:n]
@@ -541,9 +543,14 @@ func (l *Lookahead) Next(flush bool) []*Frame {
 	return out
 }
 
-// long returns a group of up to n frames whose last one comes first.
-func (l *Lookahead) long(n int) []*Frame {
-	n = min(n, l.o.Long)
+// long returns a group of up to n frames whose last one comes first. If there
+// are only n until a key frame or the end, the groups up to there get about the
+// same length.
+func (l *Lookahead) long(n int, all bool) []*Frame {
+	if count := (n + l.o.Long - 1) / l.o.Long; all {
+		n = (n + count - 1) / count
+	}
+	n = l.end(min(n, l.o.Long))
 	g := l.queue[:n:n]
 	l.since += n
 	for _, f := range g {
@@ -571,6 +578,29 @@ func (l *Lookahead) long(n int) []*Frame {
 	}
 	return append([]*Frame{g[n-1]}, g[:n-1]...)
 }
+
+// end returns the length of a group of up to n frames. Many frames refer to the
+// last one, so it should not be one that differs from those next to it.
+func (l *Lookahead) end(n int) int {
+	if l.o.Loose < 2 {
+		return n
+	}
+	best, at := math.Inf(1), n
+	for i := n; i > n-l.o.Loose && i > n/2; i-- {
+		cost := float64(l.queue[i-1].look.from[0][0].plain)
+		if i < len(l.queue) {
+			cost += float64(l.queue[i].look.from[0][0].plain)
+		} else {
+			cost *= 2
+		}
+		if cost *= 1 + looseBias*float64(n-i); cost < best {
+			best, at = cost, i
+		}
+	}
+	return at
+}
+
+const looseBias = 0.02
 
 // settle removes frames from the queue. The last one is the next anchor.
 func (l *Lookahead) settle(n int) {

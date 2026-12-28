@@ -37,6 +37,8 @@ func TestKernels(t *testing.T) {
 		a, b := p[r.IntN(20):], q[r.IntN(20):]
 		check("sad", plain.SAD(a, stride, b, stride, w, h) == fast.SAD(a, stride, b, stride, w, h))
 		check("sse", plain.SSE(a, stride, b, stride, w, h) == fast.SSE(a, stride, b, stride, w, h))
+		odd := w - r.IntN(8)
+		check("sse of any width", plain.SSE(a, stride, b, stride, odd, h) == fast.SSE(a, stride, b, stride, odd, h))
 		check("satd", plain.SATD(a, stride, b, stride, w, h) == fast.SATD(a, stride, b, stride, w, h))
 		check("satd4", plain.SATD(a, stride, b, stride, 4, 4) == fast.SATD(a, stride, b, stride, 4, 4))
 		check("sad 4x8", plain.SAD(a, stride, b, stride, 4, 8) == fast.SAD(a, stride, b, stride, 4, 8))

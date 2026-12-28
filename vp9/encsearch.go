@@ -9,20 +9,17 @@ import (
 
 // tuning is how much effort the encoder makes.
 type tuning struct {
-	ahead                 int // frames that the lookahead sees
-	span                  int // steps of the hexagon search
-	half, quarter, eighth int // steps of the refinement
-	keep                  int // predictions from other pictures to code
-	modes                 int // predictions from around the block to code
-	sizes                 int // of transforms to try
-	smallest              int // level of the smallest blocks
-	compound              bool
-	filters               bool // try all interpolation filters
-	rect                  bool // blocks in two halves
-	small                 bool // intra blocks of 4x4 samples
-	trellis               bool
-	search                bool    // for the strength of the loop filter
+	ahead                 int     // frames that the lookahead sees
+	span                  int     // steps of the hexagon search
+	half, quarter, eighth int     // steps of the refinement
+	keep                  int     // predictions from other pictures to code
+	modes                 int     // predictions from around the block to code
+	sizes                 int     // of transforms to try
+	smallest              int     // level of the smallest blocks
+	filters               bool    // try all interpolation filters
+	small                 bool    // intra blocks of 4x4 samples
 	settle                float32 // do not divide blocks without coefficients that cost less than this for each sample
+	rect                  float32 // code halves if they look better than this part of the whole
 	usual                 float32 // do not divide blocks that cost this part of what such blocks do
 }
 
@@ -41,6 +38,7 @@ type node struct {
 	vectors [4]mv // that the search found, by reference
 	used    [4]bool
 	saved   edges
+	cost    int32 // of the best option for the whole square
 }
 
 // edges is a copy of what surrounds a square.
@@ -74,6 +72,9 @@ type encWorker struct {
 	usual    [4]float32
 	trial    choice
 	options  []option
+	known    [2][]option // for the halves of a square
+	knownAt  [2][3]int
+	half     int
 	view     [4]block64
 	pred     [2]samples
 	fwd      forwardBuf
@@ -152,6 +153,7 @@ func (x *encWorker) region(y, col, level int, limit float32) float32 {
 		}
 	}
 	x.saveEdges(&n.saved, y, col, level)
+	x.half, x.knownAt = 0, [2][3]int{{-1}, {-1}}
 	best, shape, settled := limit, -1, false
 	// The levels of the best way so far are below this mark.
 	mark := len(x.levels)
@@ -174,20 +176,39 @@ func (x *encWorker) region(y, col, level int, limit float32) float32 {
 			}
 		}
 	}
-	if !settled && level > 0 && (x.tune.rect || shape < 0) {
+	if !settled && level > 0 && (x.tune.rect > 0 || shape < 0) {
 		for _, s := range [2]int{partHorizontal, partVertical} {
 			if parts[s] == never || shape == partNone && n.best[0].skip {
 				continue
 			}
 			size := partSizes[level][s]
 			c := parts[s]
+			dy, dx := half, 0
+			if s == partVertical {
+				dy, dx = 0, half
+			}
+			x.knownAt = [2][3]int{{-1}, {-1}}
+			two := s == partHorizontal && below || s == partVertical && right
+			promising := j.h.intra() || shape < 0 || !two
+			if !promising {
+				sum := x.guessUnit(0, y, col, size)
+				sum += x.guessUnit(1, y+dy, col+dx, size) + x.price(c-parts[partNone])
+				promising = float32(sum) < x.tune.rect*float32(n.cost)
+			}
+			if !promising {
+				continue
+			}
+			x.half = 0
 			c += x.unit(&n.next[0], y, col, size, best-c)
-			if c < best && (s == partHorizontal && below || s == partVertical && right) {
+			if c < best && two {
 				x.commit(&n.next[0])
-				dy, dx := half, 0
-				if s == partVertical {
-					dy, dx = 0, half
+				if a, b := &n.next[0], &x.known[0]; len(*b) > 0 {
+					// The second half's vectors were predicted from this one's.
+					if o := &(*b)[0]; a.mode != o.mode || a.ref != o.ref || a.mv != o.mv {
+						x.knownAt[1] = [3]int{-1}
+					}
 				}
+				x.half = 1
 				c += x.unit(&n.next[1], y+dy, col+dx, size, best-c)
 				x.restoreEdges(&n.saved, y, col, level)
 			}
@@ -244,6 +265,33 @@ func (x *encWorker) region(y, col, level int, limit float32) float32 {
 	}
 	x.around.setPartition(y, col, level, size)
 	return best
+}
+
+// guessUnit returns how good motion alone is for one half of a square, in sums
+// of differences, and makes later blocks see it.
+func (x *encWorker) guessUnit(half, y, col int, size uint8) int32 {
+	j := x.job
+	k := &x.trial
+	*k = choice{}
+	k.filter = 0
+	x.place(&k.block, y, col, size)
+	k.seg = x.segment(y, col, size)
+	x.setSegment(k.seg)
+	b := area{8 * col, 8 * y, 8 * int(unitsWide[size]), 8 * int(unitsHigh[size])}
+	x.collectOptions(b, size)
+	x.known[half] = append(x.known[half][:0], x.options...)
+	x.knownAt[half] = [3]int{y, col, int(size)}
+	o := &x.options[0]
+	k.mode, k.ref, k.mv = o.mode, o.ref, o.mv
+	at := y*j.cols + col
+	j.blocks[at] = k.block
+	for v := range x.h {
+		row := j.grid[at+v*j.cols:][:x.w]
+		for u := range row {
+			row[u] = uint32(at)
+		}
+	}
+	return o.cost
 }
 
 // segment returns the segment that a block should have.
@@ -313,8 +361,15 @@ func (x *encWorker) unit(out *choice, y, col int, size uint8, limit float32) flo
 	inter := &x.costs.inter[x.interContext()]
 	best := limit
 	b := area{8 * col, 8 * y, 8 * int(unitsWide[size]), 8 * int(unitsHigh[size])}
-	x.collectOptions(b, size)
+	if h := x.half; x.knownAt[h] == [3]int{y, col, int(size)} {
+		x.options = append(x.options[:0], x.known[h]...)
+	} else {
+		x.collectOptions(b, size)
+	}
 	list := x.options
+	if b.w == b.h {
+		x.nodeOf(size).cost = list[0].cost
+	}
 	base := bits + inter[1]
 	found := false
 	mark := len(x.levels)
@@ -409,7 +464,7 @@ func (x *encWorker) collectOptions(b area, size uint8) {
 		list, _ := x.candidates(false, r, -1)
 		near[r] = [2]mv{x.lower(list[0]), x.lower(list[1])}
 		ref := [2]int8{r, refNone}
-		add(option{mode: nearestMV, ref: ref, mv: [2]mv{near[r][0]}, bits: bits + modes[nearestMV-nearestMV]})
+		add(option{mode: nearestMV, ref: ref, mv: [2]mv{near[r][0]}, bits: bits + modes[0]})
 		add(option{mode: nearMV, ref: ref, mv: [2]mv{near[r][1]}, bits: bits + modes[nearMV-nearestMV]})
 		add(option{mode: zeroMV, ref: ref, bits: bits + modes[zeroMV-nearestMV]})
 		var c [10]mv
@@ -427,7 +482,7 @@ func (x *encWorker) collectOptions(b area, size uint8) {
 		add(option{mode: newMV, ref: ref, mv: [2]mv{v}, pred: [2]mv{pred},
 			bits: bits + modes[newMV-nearestMV] + x.costs.difference(v, pred, j.h.fine)})
 	}
-	if j.refMode == refSelect && x.tune.compound && known[j.fixedRef] {
+	if j.refMode == refSelect && known[j.fixedRef] {
 		pair := &x.costs.pair[x.compoundRefContext()]
 		i := b2i(j.h.bias[j.fixedRef])
 		for k, r := range j.otherRefs {
@@ -585,7 +640,7 @@ func (x *encWorker) codeResidual(k *block, p *samples, limit float32) (cost floa
 		if c > 0 {
 			tx = int(k.utx)
 		}
-		copy(above[:], x.around.above[c][2*int(k.x)>>h:])
+		copy(above[:int(unitsWide[k.size])*2>>h], x.around.above[c][2*int(k.x)>>h:])
 		copy(left[:], x.around.left[c][2*int(k.y)&15>>h:])
 		w, high := x.job.visible(k, h, h)
 		tokens := &x.costs.tokens[tx][h][1]
@@ -621,7 +676,7 @@ func (x *encWorker) codeBlock(src []uint8, ss int, pred []uint8, ps, tx, kind, p
 		return float32(energy*sc.inv[plane]) + tokens[0][ctx].end, 0
 	}
 	x.fwd.transform(tx, kind)
-	n, cost := x.quant.quantize(tokens, order, x.fwd.co[:], plane, ctx, sc, x.tune.trellis)
+	n, cost := x.quant.quantize(tokens, order, x.fwd.co[:], plane, ctx, sc)
 	x.levels = append(append(x.levels, int16(n)), x.quant.out[:n]...)
 	return float32(energy*sc.inv[plane]) + cost, n
 }

@@ -4,6 +4,7 @@ import "math"
 
 const (
 	rateTolerance = 3 // seconds of video that the size may be off by
+	rateMemory    = 2 // seconds after which a frame counts for less than half
 )
 
 // RateLag is the number of frames until the size of one has an effect. No more
@@ -24,13 +25,14 @@ type Rate struct {
 	Bitrate   float64 // bits per second, or 0
 	Max       float64 // of Base
 	FrameRate float64 // expected
+	First     float64 // factor for the size of the first frames, or 0
 	Direct    bool    // each frame is finished before the next one starts
 
-	jobs  []*Job  // whose sizes are not in the sums
-	bits  float64 // of the frames that count
-	count int     // of these frames
-	work  float64 // bits times quantizer step, for all of them and the guess
-	guess float64 // number of frames that the first guess stands for
+	jobs   []*Job  // whose sizes are not in the sums
+	bits   float64 // of the frames that count
+	count  int     // of these frames
+	work   float64 // bits times quantizer step, for the latest of them and the guess
+	frames float64 // number of frames that work stands for
 }
 
 // Job is what rate control has to know about a frame in work.
@@ -63,10 +65,10 @@ func (r *Rate) adapt(l *Lookahead, f *Frame, j *Job) {
 		frame = (l.last - l.first).Seconds() / float64(n)
 	}
 	want := r.Bitrate * frame
-	start := r.guess == 0
+	start := r.frames == 0
 	if start {
 		// Costs of the frames ahead tell about their sizes.
-		r.guess = max(0.5/frame, 1)
+		r.frames = max(0.5/frame, 1)
 		cost, n := float64(f.look.intraPlain)*intraBits, 1.0
 		for _, f := range l.queue {
 			cost += float64(f.look.from[0][0].plain) * interBits
@@ -75,7 +77,10 @@ func (r *Rate) adapt(l *Lookahead, f *Frame, j *Job) {
 		if n == 1 {
 			cost /= 4 // no idea, but later frames are smaller
 		}
-		r.work = cost / n * r.guess
+		r.work = cost / n * r.frames
+		if r.First > 0 {
+			r.work *= r.First
+		}
 	}
 	for len(r.jobs) > 0 && len(r.jobs) >= RateLag || r.Direct && len(r.jobs) > 0 {
 		k := r.jobs[0]
@@ -84,10 +89,12 @@ func (r *Rate) adapt(l *Lookahead, f *Frame, j *Job) {
 		bits := float64(8 * k.Size)
 		r.bits += bits
 		r.count++
-		r.work += bits * math.Exp2(k.base/6)
+		fade := math.Exp(-frame / rateMemory)
+		r.work = fade*r.work + bits*math.Exp2(k.base/6)
+		r.frames = fade*r.frames + 1
 	}
 	r.jobs = append(r.jobs, j)
-	step := r.work / (want * (float64(r.count) + r.guess))
+	step := r.work / (want * r.frames)
 	buffer := rateTolerance * r.Bitrate
 	step *= min(max(1+(r.bits-want*float64(r.count))/buffer, 0.5), 2)
 	base := 6 * math.Log2(step)

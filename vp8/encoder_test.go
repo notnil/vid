@@ -194,7 +194,7 @@ func TestGolden(t *testing.T) {
 	for effort := 1; effort <= 9; effort += 2 {
 		h.Write(join(stream(t, EncoderOptions{Effort: effort}, scenes(150, 98, 14))))
 	}
-	const want = "b00123d4f9b8ff02"
+	const want = "d18d624f3f3c1daa"
 	if got := hex.EncodeToString(h.Sum(nil)[:8]); got != want {
 		t.Errorf("the output has changed: %s, not %s", got, want)
 	}

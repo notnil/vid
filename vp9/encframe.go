@@ -14,7 +14,6 @@ import (
 
 // Segments have quantizers at this distance from one to the next, on the scale
 // of H.264, with that of the frame in the middle.
-const segmentStep = 2
 
 func (e *Encoder) segmentOf(qp float64) uint8 {
 	return uint8(min(max(int(math.Round((qp-e.middle)/segmentStep+3.5)), 0), maxSegments-1))
@@ -138,6 +137,10 @@ func (e *Encoder) search(qps []int8) {
 		x.p, x.b.j = e.cur, j
 		x.b.pix = planesOf[uint8](j.p)
 		x.refs = e.refs
+		x.tune = &e.tune
+		if j.h.key {
+			x.tune = &e.keys
+		}
 		x.targets = qps
 		x.taper.base = &j.probs
 		x.taper.n, x.taper.tails = counts{}, [tokenSets][8][2]uint32{}
@@ -187,10 +190,6 @@ func (e *Encoder) setLevel(level int) {
 func (e *Encoder) chooseFilter() {
 	j := &e.job
 	guess := int(min(float64(acSteps8[j.h.quant])/8*0.4, 63))
-	if !e.tune.search {
-		e.setLevel(guess)
-		return
-	}
 	if !j.h.intra() && e.lastLevel >= 0 {
 		guess = e.lastLevel
 	}

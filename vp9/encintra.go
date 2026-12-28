@@ -73,10 +73,10 @@ func (x *encWorker) guessIntra(b area) int32 {
 func (x *encWorker) intraLuma(k *block, c int, mode uint8, tx int, limit float32) (cost float32, any bool) {
 	s := min(c, 1)
 	var above, left [16]uint8
-	copy(above[:], x.around.above[c][2*int(k.x)>>s:])
+	wide := int(unitsWide[k.size]) * 2 >> s
+	copy(above[:wide], x.around.above[c][2*int(k.x)>>s:]) // no more: others write there
 	copy(left[:], x.around.left[c][2*int(k.y)&15>>s:])
 	w, h := x.job.visible(k, s, s)
-	wide := int(unitsWide[k.size]) * 2 >> s
 	n := 1 << tx
 	px, py := 8*int(k.x)>>s, 8*int(k.y)>>s
 	stride := x.p.stride[c]
@@ -252,7 +252,7 @@ func (x *encWorker) smallUnit(out *choice, y, col int, limit float32) float32 {
 	stride := x.p.stride[0]
 	px, py := 8*col, 8*y
 	var above, left [2]uint8
-	copy(above[:], x.around.above[0][2*col:])
+	copy(above[:2], x.around.above[0][2*col:])
 	copy(left[:], x.around.left[0][2*y&15:])
 	cost, any := float32(0), false
 	steps := &x.job.quants[k.seg&7][0]

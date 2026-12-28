@@ -54,23 +54,31 @@ type EncoderOptions struct {
 // one in the middle follows in the same way, and so on.
 const (
 	groupLength = 16
-	blendReach  = 3 // frames on both sides that go into the filter for the last
-	topOffset   = 3.5
-	levelOffset = 1.5 // from one level to the next
-	leafOffset  = 1
-	innerTree   = 0.15 // part of the usual offsets for blocks of long use
+	groupLoose  = 5
+	smallGroup  = 3   // fewer frames than this between two are not divided
+	blendReach  = 3   // frames on both sides that go into the filter for the last
+	lastOffset  = 3.5 // of the quantizer for the last frame of a group
+	levelOffset = 1.2 // for each level below
+	shownOffset = 0.5 // for frames that no other refers to
+	usualTree   = 1.8
+	betweenTree = 0.25 // part of that for all but the last frame
+	usualSpread = 1.3
+
+	lambdaScale  = 0.1
+	chromaWeight = 1.6
+	segmentStep  = 2 // between the quantizers of segments, on the scale of H.264
 )
 
 var efforts = [10]tuning{
 	1: {ahead: 17, span: 4, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 1, smallest: 1, settle: 1, usual: 0.9},
-	2: {ahead: 17, span: 6, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 1, smallest: 0, settle: 1, usual: 0.8, search: true},
-	3: {ahead: 25, span: 8, half: 2, quarter: 1, eighth: 1, keep: 1, modes: 1, sizes: 2, settle: 1, usual: 0.6, compound: true, search: true, trellis: true},
-	4: {ahead: 30, span: 8, half: 2, quarter: 2, eighth: 1, keep: 2, modes: 2, sizes: 2, settle: 0.5, usual: 0.5, compound: true, small: true, search: true, trellis: true},
-	5: {ahead: 40, span: 8, half: 2, quarter: 2, eighth: 1, keep: 2, modes: 2, sizes: 2, settle: 0.25, usual: 0.3, compound: true, filters: true, small: true, search: true, trellis: true},
-	6: {ahead: 40, span: 12, half: 2, quarter: 2, eighth: 1, keep: 2, modes: 3, sizes: 3, settle: 0.25, compound: true, filters: true, small: true, rect: true, search: true, trellis: true},
-	7: {ahead: 50, span: 16, half: 2, quarter: 2, eighth: 2, keep: 3, modes: 4, sizes: 3, compound: true, filters: true, small: true, rect: true, search: true, trellis: true},
-	8: {ahead: 60, span: 16, half: 3, quarter: 3, eighth: 2, keep: 5, modes: 6, sizes: 4, compound: true, filters: true, small: true, rect: true, search: true, trellis: true},
-	9: {ahead: 60, span: 24, half: 4, quarter: 4, eighth: 3, keep: 8, modes: 10, sizes: 4, compound: true, filters: true, small: true, rect: true, search: true, trellis: true},
+	2: {ahead: 17, span: 6, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 2, settle: 1, usual: 0.7},
+	3: {ahead: 25, span: 8, half: 2, quarter: 1, keep: 1, modes: 1, sizes: 2, rect: 0.95, settle: 1, usual: 0.5},
+	4: {ahead: 30, span: 8, half: 2, quarter: 2, keep: 2, modes: 2, sizes: 2, rect: 0.95, settle: 0.5, usual: 0.4, small: true},
+	5: {ahead: 40, span: 8, half: 2, quarter: 2, keep: 2, modes: 2, sizes: 3, rect: 1, settle: 0.25, usual: 0.2, filters: true, small: true},
+	6: {ahead: 40, span: 12, half: 2, quarter: 2, eighth: 1, keep: 2, modes: 3, sizes: 3, rect: 1.05, settle: 0.25, filters: true, small: true},
+	7: {ahead: 50, span: 16, half: 2, quarter: 2, eighth: 2, keep: 3, modes: 4, sizes: 3, rect: 2, filters: true, small: true},
+	8: {ahead: 60, span: 16, half: 3, quarter: 3, eighth: 2, keep: 5, modes: 6, sizes: 4, rect: 9, filters: true, small: true},
+	9: {ahead: 60, span: 24, half: 4, quarter: 4, eighth: 3, keep: 8, modes: 10, sizes: 4, rect: 9, filters: true, small: true},
 }
 
 // Encoder is a VP9 encoder for 8 bits and 4:2:0 subsampling. It implements
@@ -78,6 +86,7 @@ var efforts = [10]tuning{
 type Encoder struct {
 	o    EncoderOptions
 	tune tuning
+	keys tuning // for key frames, which are worth more effort
 
 	look    look.Lookahead
 	rate    look.Rate
@@ -145,14 +154,15 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		return nil, errors.New("vp9: options out of range")
 	}
 	e := &Encoder{o: o, tune: efforts[o.Effort], lastLevel: -1}
+	e.keys = efforts[min(o.Effort+2, 9)]
 	if o.LowLatency {
 		e.tune.ahead = 0
 	}
 	for range o.Workers {
 		e.workers = append(e.workers, newEncWorker(e))
 	}
-	e.look.Init(look.Options{Workers: o.Workers, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Long: groupLength, Around: blendReach, Tree: 1.8, Spread: 1.3})
-	e.rate = look.Rate{Base: baseQuantizer(o.Quality), Bitrate: float64(o.Bitrate), Max: 51,
+	e.look.Init(look.Options{Workers: o.Workers, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Long: groupLength, Loose: groupLoose, Around: blendReach, Tree: usualTree, Spread: usualSpread})
+	e.rate = look.Rate{Base: baseQuantizer(o.Quality), Bitrate: float64(o.Bitrate), Max: 51, First: 0.6,
 		FrameRate: float64(o.RateNum) / float64(o.RateDen), Direct: true}
 	return e, nil
 }
@@ -227,7 +237,7 @@ func (e *Encoder) advance(flush bool) {
 		if n == 1 {
 			e.encode(0, 0, true, true)
 		} else {
-			e.blend()
+			e.blend(n - 1)
 			e.encode(n-1, 0, false, true)
 			e.between(-1, n-1, 1)
 			e.repeat(n - 1)
@@ -241,7 +251,7 @@ func (e *Encoder) advance(flush bool) {
 // between encodes the frames between two that are there.
 func (e *Encoder) between(from, to, level int) {
 	n := to - from - 1
-	if n < 3 {
+	if n < smallGroup {
 		for i := range n {
 			e.encode(from+1+i, level, true, i < n-1)
 		}
@@ -349,13 +359,13 @@ func (e *Encoder) encode(at, level int, show, refer bool) {
 	if grouped {
 		switch {
 		case level == 0:
-			qp -= topOffset
+			qp -= lastOffset
 		case show:
-			qp += levelOffset*float64(level-1) + leafOffset
-			f.Tree *= innerTree
+			qp += levelOffset*float64(level-1) + shownOffset
+			f.Tree *= betweenTree
 		default:
 			qp += levelOffset * float64(level-1)
-			f.Tree *= innerTree
+			f.Tree *= betweenTree
 		}
 	}
 	qps := f.Quantizers(qp)
@@ -380,7 +390,7 @@ func (e *Encoder) encode(at, level int, show, refer bool) {
 		e.refs = [4]*surface{}
 	} else {
 		e.chooseRefs(f.Number)
-		h.context = min(level, 3)
+		h.context = min(level, 1)
 	}
 	switch {
 	case h.key:
@@ -507,16 +517,20 @@ func (e *Encoder) repeat(at int) {
 var inspect func(s *surface, number int, shown bool)
 
 // blend filters the frame at the end of a group.
-func (e *Encoder) blend() {
-	n := len(e.series)
+func (e *Encoder) blend(at int) {
+	n := at + 1
 	first := max(0, n-1-blendReach)
-	frames := append(append([]*look.Frame{}, e.series[first:]...), e.look.After()...)
+	last := min(len(e.series), at+1+blendReach)
+	frames := append([]*look.Frame{}, e.series[first:last]...)
+	if after := e.look.After(); last-at <= blendReach {
+		frames = append(frames, after[:min(len(after), blendReach-(last-at-1))]...)
+	}
 	look.Blend(frames, n-1-first, e.rate.Base, len(e.workers), func() look.Predictor {
 		b := newBuilder[uint8]()
 		b.j = &job{}
 		b.j.h.depth = 8
 		return func(dst []uint8, p []uint8, stride, pw, ph int, x, y, bw, bh, vx, vy int) {
-			b.predict(dst, 16, &reference[uint8]{p, stride, pw, ph}, x, y, bw, bh, 2*vx, 2*vy, &regularTaps, false)
+			b.predict(dst, 16, &reference[uint8]{p, stride, pw, ph}, x, y, bw, bh, 2*vx, 2*vy, &sharpTaps, false)
 		}
 	})
 }

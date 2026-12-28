@@ -164,15 +164,20 @@ func sseVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 			s = s.Add(d.DotProductPairs(d))
 		}
 	}
-	if x < w {
+	if x+8 <= w {
 		for y := range h {
 			d := load(a, y*as+x).Sub(load(b, y*bs+x))
 			l = l.Add(d.DotProductPairs(d))
 		}
+		x += 8
 	}
 	var t, u [8]int32
 	s.StoreArray(&t)
 	l.StoreArray(&u)
 	archsimd.ClearAVXUpperBits()
-	return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7] + u[0] + u[1] + u[2] + u[3]
+	sum := t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7] + u[0] + u[1] + u[2] + u[3]
+	if x < w {
+		sum += sseScalar(a[x:], as, b[x:], bs, w-x, h)
+	}
+	return sum
 }

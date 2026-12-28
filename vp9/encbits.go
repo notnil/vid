@@ -30,11 +30,6 @@ func (w *bitWriter) flag(b bool) bool {
 	return b
 }
 
-func (w *bitWriter) signed(v, n int) {
-	w.uint(max(v, -v), n)
-	w.flag(v < 0)
-}
-
 // tape records decisions until their probabilities are known. An entry has the
 // decision in its lowest bit, and above it the number of a probability.
 type tape []uint16

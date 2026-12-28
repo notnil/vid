@@ -56,11 +56,6 @@ type scales struct {
 	lambda float32    // price of a bit in sums of differences
 }
 
-const (
-	lambdaScale  = 0.1  // price of a bit in squared quantizer steps
-	chromaWeight = 1.25 // of errors in chroma against those in luma
-)
-
 func (s *scales) set(steps *[2][2]int32) {
 	for c := range 2 {
 		for i := range 2 {
@@ -87,15 +82,12 @@ func magnitude(v float32) float32 { return math.Float32frombits(math.Float32bits
 // price in bits of one unit of squared error. It leaves the levels in q.out
 // and returns their number, up to the last that is not zero, and the cost
 // relative to the error of dropping them all.
-func (q *quantScratch) quantize(tokens *[6][6]tokenCost, order []unitStep, co []float32, plane, ctx int, sc *scales, trellis bool) (int, float32) {
+func (q *quantScratch) quantize(tokens *[6][6]tokenCost, order []unitStep, co []float32, plane, ctx int, sc *scales) (int, float32) {
 	// The choice between levels takes errors for smaller than they are, so more
 	// of the small levels go: noise that is coded once comes back in later
 	// pictures.
 	real := sc.inv[plane]
 	inv := real * 0.8
-	if plane > 0 {
-		inv = real * 0.7
-	}
 	most := len(order) - 1
 	near := q.near[:most]
 	fdct.Levels(near, co[:most], sc.ac[plane])
@@ -141,7 +133,7 @@ func (q *quantScratch) quantize(tokens *[6][6]tokenCost, order []unitStep, co []
 		d := lost(v)
 		j := float32(d*inv) + t.value(v)
 		pick, dist := v, d
-		if trellis && i+1 < most {
+		if i+1 < most {
 			// What follows depends on this one.
 			nb := &order[i+1]
 			next := &tokens[nb.band%6]
