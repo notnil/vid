@@ -36,7 +36,8 @@ func TestPool(t *testing.T) {
 	}
 	big := p.Get(1 << 20)
 	p.Put(big)
-	if a := testing.AllocsPerRun(100, func() { p.Put(p.Get(1<<20 - 5)) }); a > 0.5 {
+	// With the race detector, sync.Pool forgets things on purpose.
+	if a := testing.AllocsPerRun(100, func() { p.Put(p.Get(1<<20 - 5)) }); a > 0.5 && !race {
 		t.Errorf("%v allocations for each reuse", a)
 	}
 }
