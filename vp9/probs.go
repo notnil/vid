@@ -28,7 +28,7 @@ type tree []int8
 
 var (
 	modeTree      = tree{-dcPred, 2, -tmPred, 4, -vPred, 6, 8, 12, -hPred, 10, -d135Pred, -d117Pred, -d45Pred, 14, -d63Pred, 16, -d153Pred, -d207Pred}
-	interTree     = tree{-(zeroMV - nearestMV), 2, -(nearestMV - nearestMV), 4, -(nearMV - nearestMV), -(newMV - nearestMV)}
+	interTree     = tree{-(zeroMV - nearestMV), 2, 0, 4, -(nearMV - nearestMV), -(newMV - nearestMV)}
 	partitionTree = tree{-partNone, 2, -partHorizontal, 4, -partVertical, -partSplit}
 	filterTree    = tree{0, 2, -1, -2}
 	segmentTree   = tree{2, 4, 6, 8, 10, 12, 0, -1, -2, -3, -4, -5, -6, -7}
