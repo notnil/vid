@@ -85,7 +85,7 @@ jobs:
           cache-dependency-path: '**/go.mod'
       - name: Fuzz for a while
         run: |
-          for t in h264:FuzzDecode h264:FuzzEncode h265:FuzzDecode h265:FuzzEncode vp8:FuzzDecode vp8:FuzzEncode ivf:FuzzRead mp4:FuzzRead y4m:FuzzRead; do
+          for t in h264:FuzzDecode h264:FuzzEncode h265:FuzzDecode h265:FuzzEncode vp8:FuzzDecode vp8:FuzzEncode ivf:FuzzRead webm:FuzzRead mp4:FuzzRead y4m:FuzzRead; do
             go test ./${t%:*} -run '^$' -fuzz "^${t#*:}$" -fuzztime 60s -fuzzminimizetime 5x || failed=1
           done
           test -z "$failed"
