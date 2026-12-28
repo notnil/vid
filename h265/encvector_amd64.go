@@ -30,6 +30,9 @@ func twoRows(p []uint8, o, stride int) u8 {
 }
 
 func sadVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
+	if w < 8 {
+		return sadScalar(a, as, b, bs, w, h)
+	}
 	var s archsimd.Uint64x4
 	var t [4]uint64
 	x := 0

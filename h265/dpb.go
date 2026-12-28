@@ -148,6 +148,9 @@ func (d *Decoder) orNearest(p *picture, poc int32) candidate {
 			p = q
 		}
 	}
+	if p != nil {
+		p.wanted = true // or it would be gone before its use
+	}
 	return candidate{p, poc, true}
 }
 

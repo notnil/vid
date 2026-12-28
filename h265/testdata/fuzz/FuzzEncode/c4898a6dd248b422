@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("some pictures, or what goes for ")
+byte('\x14')
+byte('\x06')
+byte('\x05')
+byte('\x19')
+bool(false)

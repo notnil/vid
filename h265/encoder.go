@@ -139,7 +139,11 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 
 // levelLimits has samples per frame and per second, and the bit rates of the
 // main and the high tier in units of 1000.
-var levelLimits = []struct{ level, perFrame, perSecond, rate, high int }{
+var levelLimits = []struct {
+	level, perFrame int
+	perSecond       int64
+	rate, high      int
+}{
 	{30, 36864, 552960, 128, 0}, {60, 122880, 3686400, 1500, 0}, {63, 245760, 7372800, 3000, 0},
 	{90, 552960, 16588800, 6000, 0}, {93, 983040, 33177600, 10000, 0},
 	{120, 2228224, 66846720, 12000, 30000}, {123, 2228224, 133693440, 20000, 50000},
@@ -160,7 +164,7 @@ func (e *Encoder) makeSets() error {
 		}
 		l := &levelLimits[level]
 		high = e.o.Bitrate > l.rate*1000
-		if w*h <= l.perFrame && w*h*e.o.RateNum <= l.perSecond*e.o.RateDen && w*w <= 8*l.perFrame && h*h <= 8*l.perFrame &&
+		if w*h <= l.perFrame && int64(w*h)*int64(e.o.RateNum) <= l.perSecond*int64(e.o.RateDen) && w*w <= 8*l.perFrame && h*h <= 8*l.perFrame &&
 			(!high || e.o.Bitrate <= l.high*1000) {
 			break
 		}

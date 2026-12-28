@@ -294,8 +294,10 @@ func (d *Decoder) slice(b []byte, kind int) error {
 				p.damaged.Store(true)
 				return broken("slice out of order")
 			}
-			s.poc = p.poc
+		} else if s.sps != p.sps {
+			return broken("slices of different sequences")
 		}
+		s.poc = p.poc
 		if s.kind != sliceI {
 			if err := d.buildLists(s.header, p); err != nil {
 				p.damaged.Store(true)

@@ -174,7 +174,7 @@ func (w *worker) conceal(h *header, to int) {
 		var ref *picture
 		if len(w.refs) > 0 {
 			ref = w.refs[0]
-			ref.wait(min(y+ch, w.sps.h-8))
+			ref.wait(min(y+ch, w.sps.h))
 		}
 		w.rec.conceal(w, ref, x, y, cw, ch)
 	}
