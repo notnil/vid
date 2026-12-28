@@ -1,10 +1,10 @@
 # Benchmarks
 
-Made by `bench/report.py` with go1.27.5 and `GOEXPERIMENT=simd` on 4 threads of a virtual machine (Intel(R) Xeon(R) Processor). FFmpeg, x264 and x265 are C and assembly and are here as a reference.
+Made by `bench/report.py` with go1.27.5 and `GOEXPERIMENT=simd` on 4 threads of a virtual machine (Intel(R) Xeon(R) Processor). FFmpeg, x264, x265 and vpxenc are C and assembly and are here as a reference.
 
 The clips are niklas (1280x720, 60 frames), crowd (640x360, 100 frames), sports (1080x608, 90 frames). They are not part of the repository.
 
-Losses are in **bold**: where another Go library, or the preset medium of x264 or x265, does better.
+Losses are in **bold**: where another Go library, the preset medium of x264 or x265, or vpxenc with cpu-used 1, does better.
 
 ## H.264 decoding
 
@@ -117,3 +117,112 @@ Speed in frames per second at a constant rate factor of 28, and what each frame 
 | x265 slower | 1 | 5 | 3 | 8 | 1 | 3 |  |
 | effort 5, key frames | 5.1 | 19.8 | 8.9 | 34.9 | 4.6 | 18.2 | 2.5 MB, 127 allocations |
 | gen2brain/h265 | 1.3 | 3.7 | 2.5 | 6.1 | 1.2 | 3.5 | 2.7 MB, 13973 allocations |
+
+## VP8 decoding
+
+Frames per second. Streams are from vpxenc in two passes.
+
+| Stream | CPUs | notnil/vid | gen2brain/vpx | thesyncim/govpx | FFmpeg |
+|---|--:|--:|--:|--:|--:|
+| niklas | 1 | **276** | 285 | 229 | 377 |
+| niklas | 4 | **895** | 980 | 303 | 845 |
+| crowd | 1 | **1083** | 1126 | 874 | 1389 |
+| crowd | 4 | **2725** | 2865 | 1015 | 2500 |
+| sports1080 | 1 | **166** | 179 | 141 | 254 |
+| sports1080 | 4 | **542** | 624 | 206 | 612 |
+
+Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
+
+| Stream | notnil/vid | gen2brain/vpx | thesyncim/govpx |
+|---|--:|--:|--:|
+| niklas | **9 MB, 583** | 14 MB, 721 | 10 MB, 106 |
+| crowd | **3 MB, 850** | 5 MB, 1093 | 3 MB, 153 |
+| sports1080 | **19 MB, 811** | 30 MB, 999 | 22 MB, 133 |
+
+## VP8 encoding
+
+How much larger files are than those of vpxenc with `--good --cpu-used=1`, on average at equal quality (BD rate). vpxenc makes two passes at a constant quality, with alternate references from 25 frames ahead. Less is better. govpx makes two passes too, but without alternate references: with them, version 0.5.3 returned an error or damaged pictures for two of these clips. gen2brain/vpx refers only to the frame before.
+
+| Encoder | niklas PSNR | niklas SSIM | crowd PSNR | crowd SSIM | sports PSNR | sports SSIM |
+|---|--:|--:|--:|--:|--:|--:|
+| effort 1 | **+29.8%** | **+25.5%** | **+24.7%** | **+39.3%** | **+20.1%** | **+9.0%** |
+| effort 3 | **+4.5%** | -4.3% | **+15.2%** | **+16.0%** | **+10.3%** | -1.1% |
+| effort 5 | -4.3% | -8.2% | -0.2% | **+5.0%** | **+1.0%** | -4.8% |
+| effort 7 | -7.6% | -10.8% | -4.2% | **+0.8%** | -2.1% | -7.2% |
+| effort 9 | -9.7% | -13.1% | -4.7% | -0.2% | -2.6% | -7.9% |
+| vpxenc cpu-used 4 | +21.1% | +33.1% | +19.9% | +26.3% | +22.6% | +21.4% |
+| vpxenc cpu-used 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| vpxenc cpu-used 0 | +0.1% | -2.3% | -1.6% | -2.0% | -1.5% | -3.1% |
+| gen2brain/vpx | n/a | +302.1% | +451.1% | +357.1% | +291.7% | +86.9% |
+| thesyncim/govpx, cpu-used 1 | +23.7% | +36.6% | +4.0% | +9.8% | +3.9% | +3.4% |
+| thesyncim/govpx, cpu-used 4 | +42.7% | +71.8% | +27.7% | +42.7% | +49.2% | +27.5% |
+
+Speed in frames per second at quality 30, and what each frame allocates on 4 CPUs.
+
+| Encoder | niklas, 1 CPU | niklas, 4 CPUs | crowd, 1 CPU | crowd, 4 CPUs | sports, 1 CPU | sports, 4 CPUs | Memory per frame |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| effort 1 | 31.7 | 85.6 | 95.6 | 187.3 | 31.0 | 79.6 | 0.9 MB, 113 allocations |
+| effort 3 | 20.0 | 57.9 | 61.1 | 142.0 | 18.5 | 51.7 | 1.4 MB, 208 allocations |
+| effort 5 | 9.8 | 31.9 | 28.4 | 81.6 | 8.8 | 28.0 | 1.8 MB, 211 allocations |
+| effort 7 | 4.8 | 16.4 | 14.7 | 46.5 | 4.8 | 15.9 | 2.1 MB, 215 allocations |
+| effort 9 | 4.2 | 14.4 | 12.2 | 38.3 | 3.6 | 12.2 | 2.4 MB, 219 allocations |
+| vpxenc cpu-used 4 | 34.2 | 43.7 | 96.4 | 142.9 | 27.4 | 41.2 |  |
+| vpxenc cpu-used 1 | 12.4 | 27.2 | 20.4 | 56.7 | 7.4 | 19.7 |  |
+| vpxenc cpu-used 0 | 9.9 | 23.6 | 12.8 | 38.8 | 4.8 | 14.1 |  |
+| gen2brain/vpx | 12.7 | 12.6 | 30.7 | 31.0 | 12.5 | 12.7 | 0.3 MB, 5 allocations |
+
+## VP9 decoding
+
+Frames per second. Streams are from vpxenc in two passes at 8 bits, and `crowd10` at 10 bits.
+
+| Stream | CPUs | notnil/vid | gen2brain/vpx | thesyncim/govpx | FFmpeg |
+|---|--:|--:|--:|--:|--:|
+| niklas | 1 | 250 | 167 | 161 | 397 |
+| niklas | 4 | 712 | 374 | 292 | 759 |
+| crowd | 1 | 313 | 240 | 225 | 444 |
+| crowd | 4 | 865 | 387 | 356 | 685 |
+| sports1080 | 1 | 56 | 39 | 40 | 82 |
+| sports1080 | 4 | 196 | 120 | 97 | 223 |
+| crowd10 | 1 | 245 | 73 | 81 | 410 |
+| crowd10 | 4 | 642 | 130 | 136 | 649 |
+
+Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
+
+| Stream | notnil/vid | gen2brain/vpx | thesyncim/govpx |
+|---|--:|--:|--:|
+| niklas | **24 MB, 1841** | 81 MB, 532806 | 10 MB, 150 |
+| crowd | **13 MB, 2272** | 107 MB, 618918 | 3 MB, 193 |
+| sports1080 | **66 MB, 2614** | 413 MB, 2897830 | 21 MB, 187 |
+| crowd10 | **22 MB, 2321** | 137 MB, 519204 | 6 MB, 189 |
+
+## VP9 encoding
+
+How much larger files are than those of vpxenc with `--good --cpu-used=1`, on average at equal quality (BD rate). vpxenc makes two passes at a constant quality, with alternate references from 25 frames ahead. Less is better. govpx makes two passes too. It runs with cpu-used 2, as version 0.5.3 made damaged streams of the clip sports with cpu-used 1. gen2brain/vpx only decodes VP9.
+
+| Encoder | niklas PSNR | niklas SSIM | crowd PSNR | crowd SSIM | sports PSNR | sports SSIM |
+|---|--:|--:|--:|--:|--:|--:|
+| effort 1 | **+68.4%** | **+86.4%** | **+23.6%** | **+27.0%** | **+45.1%** | **+15.4%** |
+| effort 2 | **+30.5%** | **+32.8%** | -0.2% | **+4.4%** | **+17.2%** | -1.9% |
+| effort 3 | **+19.1%** | **+16.1%** | -2.9% | -0.9% | **+10.5%** | -7.0% |
+| effort 5 | **+6.4%** | **+1.8%** | -7.8% | -4.6% | **+4.3%** | -11.4% |
+| effort 7 | **+6.1%** | **+1.1%** | -8.9% | -5.0% | **+3.8%** | -11.5% |
+| effort 9 | **+5.5%** | **+0.2%** | -9.0% | -5.0% | **+3.3%** | -11.8% |
+| vpxenc cpu-used 4 | +20.8% | +20.5% | +13.6% | +12.0% | +29.6% | +30.7% |
+| vpxenc cpu-used 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| thesyncim/govpx, cpu-used 2 | +175.3% | +469.2% | +52.5% | +116.3% | +65.6% | +68.5% |
+| thesyncim/govpx, cpu-used 4 | +316.5% | n/a | +53.4% | +118.0% | +66.7% | +70.2% |
+
+Speed in frames per second at quality 30, and what each frame allocates on 4 CPUs.
+
+| Encoder | niklas, 1 CPU | niklas, 4 CPUs | crowd, 1 CPU | crowd, 4 CPUs | sports, 1 CPU | sports, 4 CPUs | Memory per frame |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| effort 1 | 17.6 | 49.6 | 36.8 | 85.1 | 13.8 | 32.7 | 1.9 MB, 184 allocations |
+| effort 2 | 12.3 | 34.8 | 21.0 | 51.9 | 6.6 | 17.3 | 1.9 MB, 181 allocations |
+| effort 3 | 6.3 | 19.0 | 12.0 | 29.8 | 3.4 | 9.0 | 2.1 MB, 185 allocations |
+| effort 5 | 3.0 | 9.4 | 5.2 | 13.7 | 1.4 | 4.3 | 2.5 MB, 187 allocations |
+| effort 7 | 1.6 | 5.2 | 3.2 | 8.8 | 0.9 | 2.7 | 2.8 MB, 192 allocations |
+| effort 9 | 1.2 | 4.0 | 2.3 | 6.3 | 0.6 | 1.7 | 3.1 MB, 194 allocations |
+| vpxenc cpu-used 4 | 5.4 | 13.5 | 13.2 | 34.1 | 4.5 | 12.2 |  |
+| vpxenc cpu-used 1 | 2.5 | 6.9 | 4.1 | 12.4 | 1.4 | 4.4 |  |
+| thesyncim/govpx, cpu-used 2 | 2.2 | 4.9 | 3.5 | 6.0 | 1.7 | 4.8 | 3.7 MB, 13 allocations |
+| thesyncim/govpx, cpu-used 4 | 14.0 | 24.9 | 4.0 | 6.9 | 2.0 | 5.8 | 3.7 MB, 13 allocations |

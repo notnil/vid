@@ -1,10 +1,11 @@
 """Runs the benchmarks and prints BENCHMARKS.md.
 
-Usage: python3 report.py DIR [CODEC], where DIR has NAME.y4m, NAME.264 and
-NAME.265 files. Needs FFmpeg with libx264 and libx265. With a codec, it prints
-the sections for that codec only.
+Usage: python3 report.py DIR [CODEC], where DIR has NAME.y4m, NAME.264,
+NAME.265, NAME.vp8.ivf and NAME.vp9.ivf files. Needs FFmpeg with libx264 and
+libx265, and vpxenc. With a codec, such as h265 or vp9, it prints the sections
+for that codec only.
 """
-import json, math, os, re, subprocess, sys, tempfile
+import math, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 DIR = os.path.abspath(sys.argv[1])
@@ -14,11 +15,35 @@ BENCH = os.path.join(TMP, 'bench')
 TEST = os.path.join(TMP, 'test')
 
 
-class H264:
-    name, ext, ref = 'H.264', '264', 'x264'
+class Codec:
+    @classmethod
+    def levels(cls, name):
+        """The qualities to encode with."""
+        return cls.qs
+
+
+class Joint(Codec):
+    """What the formats of ITU and ISO have in common."""
+    @classmethod
+    def title(cls):
+        return cls.ref + ' medium'
+
+    @classmethod
+    def compare(cls):
+        return (f'{cls.ref} with the preset medium, on average at equal quality (BD rate over the constant rate factors '
+                f'{cls.qs[0]} to {cls.qs[-1]}). {cls.ref} runs with `-tune ssim`')
+
+    @classmethod
+    def reference(cls, name, src, out, q, cpus, tune=True):
+        return ['ffmpeg', '-v', 'error', '-y', '-threads', '1', '-i', src, '-c:v', 'lib' + cls.ref, *cls.params(cpus), '-preset', name.split()[1],
+                *(['-tune', 'ssim'] if tune else []), '-crf', str(q), '-f', 'null' if out == '/dev/null' else cls.muxer, out]
+
+
+class H264(Joint):
+    name, key, ext, ref, muxer = 'H.264', 'h264', '264', 'x264', 'h264'
     qs, speed = [20, 25, 30, 35], 25
     streams = ['niklas', 'niklas-base', 'crowd', 'sports1080']
-    about = 'High profile with CABAC and B frames, and `base` for the Baseline profile'
+    about = 'x264: High profile with CABAC and B frames, and `base` for the Baseline profile'
     decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/h264', 'oops1': 'oops1/go.264', 'thesyncim': 'thesyncim/goh264'}
     encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'x264 superfast', 'x264 medium', 'x264 slower', 'go.264']
     other = {'go.264': ['-lib', 'oops1']}
@@ -29,11 +54,11 @@ class H264:
         return ['-threads', str(cpus)]
 
 
-class H265:
-    name, ext, ref = 'H.265', '265', 'x265'
+class H265(Joint):
+    name, key, ext, ref, muxer = 'H.265', 'h265', '265', 'x265', 'hevc'
     qs, speed = [22, 27, 32, 37], 28
     streams = ['niklas', 'crowd', 'sports1080', 'sports1080-10']
-    about = 'the preset medium at 8 bits, and `10` for 10 bits'
+    about = 'x265: the preset medium at 8 bits, and `10` for 10 bits'
     decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/h265'}
     encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'x265 superfast', 'x265 medium', 'x265 slower', 'effort 5, key frames', 'gen2brain/h265']
     other = {'gen2brain/h265': ['-lib', 'gen2brain'], 'effort 5, key frames': ['-e', '5', '-key', '1']}
@@ -45,6 +70,66 @@ class H265:
         return ['-x265-params', 'log-level=error:' + ('pools=none:frame-threads=1' if cpus == 1 else f'pools={cpus}')]
 
 
+class Libvpx(Codec):
+    ref, speed = 'vpxenc', 30
+    streams = ['niklas', 'crowd', 'sports1080']
+    decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/vpx', 'thesyncim': 'thesyncim/govpx'}
+
+    @classmethod
+    def title(cls):
+        return 'vpxenc cpu-used 1'
+
+    @classmethod
+    def compare(cls):
+        return ('vpxenc with `--good --cpu-used=1`, on average at equal quality (BD rate). vpxenc makes two passes at a constant quality, with '
+                'alternate references from 25 frames ahead')
+
+    @classmethod
+    def reference(cls, name, src, out, q, cpus, tune=True):
+        return ['vpxenc', '--codec=' + cls.key, '--good', '--cpu-used=' + name.split()[-1], '--passes=2', '--auto-alt-ref=1', '--lag-in-frames=25',
+                '--arnr-maxframes=7', '--arnr-strength=5', '--end-usage=cq', f'--cq-level={q}', '--target-bitrate=100000', '--kf-max-dist=250',
+                f'--threads={cpus}', *cls.options(cpus), '--quiet', '--ivf', '-o', out, src]
+
+    @classmethod
+    def levels(cls, name):
+        if name.startswith(cls.ref):
+            return cls.refqs
+        return cls.otherqs.get(name.split('/')[0], cls.qs)
+
+
+class VP8(Libvpx):
+    name, key, ext = 'VP8', 'vp8', 'vp8.ivf'
+    qs, refqs = [20, 30, 40, 50], [12, 24, 36, 50]
+    about = 'vpxenc in two passes'
+    encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'vpxenc cpu-used 4', 'vpxenc cpu-used 1', 'vpxenc cpu-used 0',
+                'gen2brain/vpx', 'thesyncim/govpx, cpu-used 1', 'thesyncim/govpx, cpu-used 4']
+    other = {'gen2brain/vpx': ['-lib', 'gen2brain', '-e', '4'], 'thesyncim/govpx, cpu-used 1': ['-lib', 'govpx-1'], 'thesyncim/govpx, cpu-used 4': ['-lib', 'govpx-4']}
+    otherqs, otherspeed = {'gen2brain': [15, 35, 60, 80], 'thesyncim': [18, 26, 34, 42, 50]}, {'gen2brain/vpx': 60}
+    note = ('govpx makes two passes too, but without alternate references: with them, version 0.5.3 returned an error or damaged pictures for two of these clips. '
+            'gen2brain/vpx refers only to the frame before.')
+
+    @staticmethod
+    def options(cpus):
+        return ['--tune=ssim', f'--token-parts={2 if cpus > 1 else 0}']
+
+
+class VP9(Libvpx):
+    name, key, ext = 'VP9', 'vp9', 'vp9.ivf'
+    qs, refqs = [20, 30, 40, 50], [20, 30, 42, 54]
+    streams = ['niklas', 'crowd', 'sports1080', 'crowd10']
+    about = 'vpxenc in two passes at 8 bits, and `crowd10` at 10 bits'
+    encoders = ['effort 1', 'effort 2', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'vpxenc cpu-used 4', 'vpxenc cpu-used 1',
+                'thesyncim/govpx, cpu-used 2', 'thesyncim/govpx, cpu-used 4']
+    other = {'thesyncim/govpx, cpu-used 2': ['-lib', 'govpx-2'], 'thesyncim/govpx, cpu-used 4': ['-lib', 'govpx-4']}
+    otherqs, otherspeed = {'thesyncim': [24, 40, 56]}, {}
+    note = ('govpx makes two passes too. It runs with cpu-used 2, as version 0.5.3 made damaged streams of the clip sports with cpu-used 1. '
+            'gen2brain/vpx only decodes VP9.')
+
+    @staticmethod
+    def options(cpus):
+        return [f'--row-mt={int(cpus > 1)}', '--tile-columns=2' if cpus > 1 else '--tile-columns=0']
+
+
 def sh(cmd, **env):
     r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **{k: str(v) for k, v in env.items()}})
     if r.returncode:
@@ -54,19 +139,18 @@ def sh(cmd, **env):
 
 def quality(clip, path):
     o = sh(['ffmpeg', '-hide_banner', '-threads', '1', '-i', path, '-i', f'{DIR}/{clip}.y4m', '-lavfi',
-            '[0:v]setpts=N/25/TB,split[a][b];[1:v]setpts=N/25/TB,split[c][d];[a][c]psnr;[b][d]ssim', '-f', 'null', '-'])
+            '[0:v]setpts=N/25/TB,split[a][b];[1:v]setpts=N/25/TB,split[c][d];[a][c]psnr;[b][d]ssim', '-fps_mode', 'passthrough', '-f', 'null', '-'])
     return float(re.search(r'average:([\d.]+)', o)[1]), float(re.search(r'All:[\d.]+ \(([\d.]+)\)', o)[1])
 
 
 def encode(codec, name, clip, q):
     """Returns the size, PSNR and SSIM."""
-    out = os.path.join(TMP, re.sub(r'\W', '_', f'{name}{clip}{q}') + '.264')
+    out = os.path.join(TMP, re.sub(r'\W', '_', f'{name}{clip}{q}') + '.' + codec.ext)
     src = f'{DIR}/{clip}.y4m'
     if name.startswith(codec.ref):
-        sh(['ffmpeg', '-v', 'error', '-y', '-i', src, '-c:v', 'lib' + codec.ref, *codec.params(1), '-preset', name.split()[1],
-            '-tune', 'ssim', '-crf', str(q), out])
+        sh(codec.reference(name, src, out, q, 1))
     else:
-        sh([BENCH, '-codec', 'h' + codec.ext, '-w', '1', *codec.other.get(name, ['-e', name.split()[-1]]), '-q', str(q), src, out])
+        sh([BENCH, '-codec', codec.key, '-w', '1', *codec.other.get(name, ['-e', name.split()[-1]]), '-q', str(q), src, out])
     r = (os.path.getsize(out), *quality(clip, out))
     os.unlink(out)
     return r
@@ -94,7 +178,7 @@ def ffspeed(args, frames):
 
 
 def frames(clip):
-    return int(re.search(r'(\d+) frames', dict(CLIPS).get(clip.split('-')[0].replace('1080', ''), ''))[1])
+    return int(re.search(r'(\d+) frames', dict(CLIPS).get(re.sub('10(80)?$', '', clip.split('-')[0]), ''))[1])
 
 
 def main():
@@ -108,11 +192,11 @@ def main():
         print('# Benchmarks\n')
         cpu = re.search(r'model name\s*: (.*)', open('/proc/cpuinfo').read())
         print(f'Made by `bench/report.py` with {sh(["go", "version"]).split()[2]} and `GOEXPERIMENT=simd` on {os.cpu_count()} threads of a '
-              f'virtual machine ({cpu[1] if cpu else "unknown"}). FFmpeg, x264 and x265 are C and assembly and are here as a reference.\n')
+              f'virtual machine ({cpu[1] if cpu else "unknown"}). FFmpeg, x264, x265 and vpxenc are C and assembly and are here as a reference.\n')
         print('The clips are ' + ', '.join(f'{c} ({d})' for c, d in CLIPS) + '. They are not part of the repository.\n')
-        print('Losses are in **bold**: where another Go library, or the preset medium of x264 or x265, does better.')
-    for c in (H264, H265):
-        if not only or 'h' + c.ext in only:
+        print('Losses are in **bold**: where another Go library, the preset medium of x264 or x265, or vpxenc with cpu-used 1, does better.')
+    for c in (H264, H265, VP8, VP9):
+        if not only or c.key in only:
             decoding(c)
             encoding(c)
 
@@ -120,14 +204,14 @@ def main():
 def decoding(codec):
     p = print
     p(f'\n## {codec.name} decoding\n')
-    p(f'Frames per second. Streams are from {codec.ref}: {codec.about}.\n')
+    p(f'Frames per second. Streams are from {codec.about}.\n')
     libs = codec.decoders
     p('| Stream | CPUs | ' + ' | '.join(libs.values()) + ' | FFmpeg |\n|---|' + '--:|' * (len(libs) + 2))
     memory = {}
     for s in codec.streams:
         path = f'{DIR}/{s}.{codec.ext}'
         for n in (1, 4):
-            o = sh([TEST, '-test.run', '^$', '-test.bench', f'H{codec.ext}Decode', '-test.benchtime', '2x', '-test.cpu', str(n)], **{f'H{codec.ext}_FILE': path})
+            o = sh([TEST, '-test.run', '^$', '-test.bench', f'{codec.key.upper()}Decode', '-test.benchtime', '2x', '-test.cpu', str(n)], GOMAXPROCS=n, **{f'{codec.key.upper()}_FILE': path})
             v = {m[1]: (float(m[2]), int(m[3]), int(m[4])) for m in re.finditer(r'Decode/(\w+?)(?:-\d+)?\s.*?([\d.]+) frames/s\s+(\d+) B/op\s+(\d+) allocs/op', o)}
             memory[s, n] = v
             cells = [f'{v[k][0]:.0f}' for k in libs]
@@ -148,24 +232,23 @@ def decoding(codec):
 
 def encoding(codec):
     p = print
-    names, qs, medium = codec.encoders, codec.qs, codec.ref + ' medium'
-    todo = [(codec, n, c, q) for n in names for c, _ in CLIPS for q in qs]
+    names, medium = codec.encoders, codec.title()
+    todo = [(codec, n, c, q) for n in names for c, _ in CLIPS for q in codec.levels(n)]
     with ThreadPoolExecutor(os.cpu_count()) as ex:
         done = dict(zip(todo, ex.map(lambda a: encode(*a), todo)))
     p(f'\n## {codec.name} encoding\n')
-    p(f'How much larger files are than those of {codec.ref} with the preset medium, on average at equal quality (BD rate over the '
-      f'constant rate factors {qs[0]} to {qs[-1]}). {codec.ref} runs with `-tune ssim`. Less is better. {codec.note}\n')
+    p(f'How much larger files are than those of {codec.compare()}. Less is better. {codec.note}\n')
     p('| Encoder | ' + ' | '.join(f'{c} PSNR | {c} SSIM' for c, _ in CLIPS) + ' |\n|---|' + '--:|' * 6)
     for n in names:
         cells = []
         for c, _ in CLIPS:
-            ref, got = ([done[codec, k, c, q] for q in qs] for k in (medium, n))
+            ref, got = ([done[codec, k, c, q] for q in codec.levels(k)] for k in (medium, n))
             for k in (1, 2):
                 d = bd(ref, got, k)
                 t = '0' if n == medium else f'{d:+.1f}%' if d == d else 'n/a'
                 cells.append(f'**{t}**' if n.startswith('effort') and d > 0 else t)
         p(f'| {n} | {" | ".join(cells)} |')
-    p(f'\nSpeed in frames per second at a constant rate factor of {codec.speed}, and what each frame allocates on 4 CPUs.\n')
+    p(f'\nSpeed in frames per second at quality {codec.speed}, and what each frame allocates on 4 CPUs.\n')
     p('| Encoder | ' + ' | '.join(f'{c}, 1 CPU | {c}, 4 CPUs' for c, _ in CLIPS) + ' | Memory per frame |\n|---|' + '--:|' * 7)
     for n in names:
         cells, mem = [], ''
@@ -173,10 +256,13 @@ def encoding(codec):
             for w in (1, 4):
                 src = f'{DIR}/{c}.y4m'
                 if n.startswith(codec.ref):
-                    cells.append(f'{ffspeed(["-threads", "1", "-i", src, "-c:v", "lib" + codec.ref, *codec.params(w), "-preset", n.split()[1], "-crf", str(codec.speed)], frames(c)):.0f}')
+                    begin = time.time()
+                    sh(codec.reference(n, src, '/dev/null', codec.speed, w, tune=False))
+                    v = frames(c) / (time.time() - begin)
+                    cells.append(f'{v:.1f}')
                     continue
                 arg = codec.other.get(n) or ['-e', n.split()[1]]
-                m = re.search(r'([\d.]+) fps [\d.]+ kbps (\d+) allocs (\d+) bytes', sh([BENCH, '-codec', 'h' + codec.ext, '-w', str(w), *arg, '-q', str(codec.speed), src, '/dev/null'], GOMAXPROCS=w))
+                m = re.search(r'([\d.]+) fps [\d.]+ kbps (\d+) allocs (\d+) bytes', sh([BENCH, '-codec', codec.key, '-w', str(w), *arg, '-q', str(getattr(codec, 'otherspeed', {}).get(n, codec.speed)), src, '/dev/null'], GOMAXPROCS=w))
                 cells.append(f'{float(m[1]):.1f}')
                 if c == CLIPS[0][0]:
                     mem = f'{int(m[3]) / 1e6:.1f} MB, {m[2]} allocations'

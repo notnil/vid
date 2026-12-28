@@ -10,10 +10,14 @@ dependencies outside the standard library.
 |---|---|---|---|
 | `h264` | Baseline to High 4:4:4 Predictive, 8 to 14 bits, interlaced, lossless | High profile, 4:2:0, 8 bits, progressive | reading SP and SI slices, separate color planes, scalable and multiview layers |
 | `h265` | Main, Main 10 and the range extensions: 8 to 16 bits, all chroma formats, lossless | Main profile, 4:2:0, 8 bits | separate color planes, screen content coding, scalable and multiview layers |
+| `vp8` | all of it | profile 0 | |
+| `vp9` | all profiles: 8 to 12 bits, all chroma formats | profile 0: 4:2:0, 8 bits | |
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
+| `webm` | WebM and Matroska | WebM and Matroska, also to a stream | encryption, compressed tracks |
+| `ivf` | the format of codec test streams | the same | |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
 
-VP8, VP9, AV1 and WebM are planned.
+AV1 is planned.
 
 ## Install
 
@@ -68,12 +72,14 @@ if err != nil {
 out, err := mp4.NewWriter(file, enc.Stream())
 ```
 
-`h265.NewEncoder` takes the same options. Then pass each frame to `enc.Encode`
+The encoders of `h265`, `vp8` and `vp9` take the same options, and `webm.NewWriter`
+is like that of `mp4`. Then pass each frame to `enc.Encode`
 and write the packets that it returns. At the end, do the same with those of
 `enc.Flush`, and close the writer. The [example](example_test.go) has all of it.
 
-- `Quality` is a constant rate factor from 1 to 51. The default is 23 for H.264
-  and 28 for H.265.
+- `Quality` is a constant rate factor. It goes from 1 to 51 for H.264, where the
+  default is 23, and H.265, where it is 28. It goes from 1 to 63 for VP8, with
+  the default 30, and VP9, with 32.
 - `Bitrate` aims for an average size instead.
 - `Effort` goes from 1, the fastest, to 9, the smallest files. The default is 5.
 - `LowLatency` returns the packet of each frame at once, for live video.
@@ -83,7 +89,7 @@ The output does not depend on the number of CPUs.
 ## Speed
 
 [BENCHMARKS.md](BENCHMARKS.md) compares the codecs with the other pure Go
-packages and with FFmpeg, x264 and x265. Decoding H.264 is 1.4 to 1.9 times as fast as
+packages and with FFmpeg, x264, x265 and vpxenc. Decoding H.264 is 1.4 to 1.9 times as fast as
 in the fastest of the other packages, and takes about twice as long as in FFmpeg,
 which is C and assembly.
 
@@ -103,6 +109,21 @@ times as large on most video. With key frames only here as well, this one is 3.6
 to 3.9 times as fast on one CPU; its files are 7% to 16% larger at equal PSNR and
 4% to 10% smaller at equal SSIM.
 
+Decoding VP8 is 3% to 15% slower than in gen2brain/vpx, which has assembly for it.
+Decoding VP9 is 1.3 to 1.5 times as fast as in that package on one CPU, and 1.6 to
+2.2 times on four. At 10 bits it is 3 to 5 times as fast. FFmpeg is 1.4 to 1.7
+times as fast on one CPU, and up to 1.2 times on four.
+
+The VP8 encoder at its default effort makes files that are 4% smaller to 1%
+larger than those of vpxenc with cpu-used 1 at equal PSNR, and 8% smaller to 5%
+larger at equal SSIM. It runs at 0.8 to 1.4 times the speed of vpxenc on one CPU.
+
+The VP9 encoder at its default effort makes files that are 8% smaller to 6%
+larger than those of vpxenc with cpu-used 1 at equal PSNR, and 11% smaller to 2%
+larger at equal SSIM. It runs at 1.0 to 1.3 times the speed of vpxenc on one
+CPU. The other encoder in Go, thesyncim/govpx, needs 1.5 times to several times
+the bits.
+
 ## Tests
 
 - The decoder's output is identical to FFmpeg's for 225 of the 230 conformance
@@ -111,6 +132,8 @@ to 3.9 times as fast on one CPU; its files are 7% to 16% larger at equal PSNR an
   two have SP slices, which this package does not support.
 - 190 conformance streams of H.265, version 1 and range extensions, decode to
   pictures with the hashes that are in the streams.
+- The 61 test vectors of VP8 and 314 of VP9 decode to pictures with the
+  checksums that come with them.
 - FFmpeg decodes what the encoders write to exactly the pictures that this
   library's decoders make of it.
 - Every decoder and demuxer is fuzzed, and so are the encoders.
@@ -118,7 +141,8 @@ to 3.9 times as fast on one CPU; its files are 7% to 16% larger at equal PSNR an
 To run the conformance tests, set `H264_STREAMS` to a copy of
 [these streams](https://github.com/traffaillac/h264-conformance-bitstreams), and
 `H265_STREAMS` to a directory with the `.bit` and `.md5` files of
-[these](https://github.com/kupix/bitstreams).
+[these](https://github.com/kupix/bitstreams). `VP8_STREAMS` and `VP9_STREAMS` are
+directories with the test vectors of libvpx and their `.md5` files.
 
 ## License
 

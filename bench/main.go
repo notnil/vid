@@ -119,7 +119,11 @@ func main() {
 		gen2brainVP8(frames, h, *q, *effort, *workers, add)
 	} else if n, ok := strings.CutPrefix(*lib, "govpx-"); ok {
 		cpu, _ := strconv.Atoi(n)
-		govpxVP8(frames, h, *q, cpu, *workers, add)
+		if *codec == "vp9" {
+			govpxVP9(frames, h, *q, cpu, *workers, add)
+		} else {
+			govpxVP8(frames, h, *q, cpu, *workers, add)
+		}
 	} else if *lib == "gen2brain" {
 		out = gen2brainEncode(frames, h, *q)
 	} else if *lib != "vid" {
@@ -251,5 +255,49 @@ func govpxVP8(frames []*vid.Frame, h y4m.Header, q, cpu, workers int, add func([
 		packet(e.EncodeInto(buf, picture(f), uint64(i), 1, 0))
 	}
 	for packet(e.FlushInto(buf)) {
+	}
+}
+
+// govpxVP9 encodes with github.com/thesyncim/govpx, in two passes at a
+// constant quality. EnableTPL stays off: in version 0.5.3 it takes four times
+// as long and saves nothing.
+func govpxVP9(frames []*vid.Frame, h y4m.Header, q, cpu, workers int, add func([]vid.Packet, error)) {
+	o := govpx.VP9EncoderOptions{Width: h.Width, Height: h.Height, TimebaseNum: h.RateDen, TimebaseDen: h.RateNum, Threads: max(workers, 1), RowMT: workers != 1,
+		RateControlModeSet: true, RateControlMode: govpx.RateControlCQ, TargetBitrateKbps: 100000, CQLevel: q, MinQuantizer: 0, MaxQuantizer: 63,
+		Deadline: govpx.DeadlineGoodQuality, CpuUsed: int8(cpu), MaxKeyframeInterval: 250,
+		LookaheadFrames: 25, AutoAltRef: true, ARNRMaxFrames: 7, ARNRStrength: 5, ARNRType: 3}
+	first, err := govpx.NewVP9Encoder(o)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var stats []govpx.VP9FirstPassFrameStats
+	for i, f := range frames {
+		s, err := first.CollectFirstPassStats(f.Image.(*image.YCbCr), uint64(i), 1, 0)
+		if err != nil {
+			log.Fatal(err)
+		}
+		stats = append(stats, s)
+	}
+	o.TwoPassStats = govpx.FinalizeVP9FirstPassStats(stats)
+	e, err := govpx.NewVP9Encoder(o)
+	if err != nil {
+		log.Fatal(err)
+	}
+	buf := make([]byte, 4*h.Width*h.Height)
+	shown := 0
+	packet := func(r govpx.VP9EncodeResult, err error) bool {
+		if errors.Is(err, govpx.ErrFrameNotReady) {
+			return false
+		}
+		add([]vid.Packet{{Data: r.Data, Key: r.KeyFrame, PTS: frames[min(shown, len(frames)-1)].PTS}}, err)
+		if r.ShowFrame {
+			shown++
+		}
+		return true
+	}
+	for _, f := range frames {
+		packet(e.EncodeIntoWithResult(f.Image.(*image.YCbCr), buf))
+	}
+	for packet(e.FlushIntoWithResult(buf)) {
 	}
 }
