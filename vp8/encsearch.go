@@ -18,6 +18,7 @@ type tuning struct {
 	trellis bool // choose levels by a search
 	filter  bool // search for the strength of the loop filter
 	ahead   int
+	once    bool // only search the reference that looks best without a vector
 }
 
 // encWorker searches rows of macroblocks.
@@ -446,6 +447,9 @@ func (x *encWorker) interModes(mx, my int, above, left, corner *macroblock, best
 			try(v2, bits+cost0(p[2]))
 		}
 		bits += cost1(p[2])
+		if ref != refLast && x.tune.once && list[0].mb.ref != uint8(ref) {
+			continue
+		}
 		pred := edge.clamp(near[0])
 		starts := append(x.starts[:0], mv{}, v1, v2)
 		for _, m := range [3]*macroblock{above, left, corner} {

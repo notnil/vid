@@ -60,6 +60,7 @@ func Blend(frames []*Frame, c int, qp float64, workers int, predictor func() Pre
 			if by >= f.H {
 				return
 			}
+			b.last = MV{} // rows must not depend on which came before
 			for bx := range f.W {
 				b.reset(f, bx, by)
 				for i := range frames {

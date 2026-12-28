@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"image"
@@ -12,9 +13,12 @@ import (
 	"os"
 	"runtime"
 	"runtime/pprof"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gen2brain/h265/hevc"
+	gen2vp8 "github.com/gen2brain/vpx/vp8"
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
@@ -22,6 +26,7 @@ import (
 	"github.com/notnil/vid/vp8"
 	"github.com/notnil/vid/y4m"
 	go264 "github.com/oops1/go.264"
+	"github.com/thesyncim/govpx"
 )
 
 func main() {
@@ -32,7 +37,7 @@ func main() {
 	limit := flag.Int("n", 1<<30, "frames")
 	low := flag.Bool("low", false, "low latency")
 	codec := flag.String("codec", "h264", "h264, h265 or vp8")
-	lib := flag.String("lib", "vid", "vid, or oops1, oops1-best or gen2brain")
+	lib := flag.String("lib", "vid", "vid, or oops1, oops1-best, gen2brain, or govpx-N (two passes, cpu-used=N)")
 	key := flag.Int("key", 0, "distance of key frames")
 	prof := flag.String("prof", "", "CPU profile")
 	flag.Parse()
@@ -56,17 +61,21 @@ func main() {
 		frames = append(frames, f)
 	}
 	h := r.Header
+	own := *q // the quality of others has other limits
+	if *lib != "vid" {
+		own = 0
+	}
 	var e vid.Encoder
 	switch *codec {
 	case "h264":
 		e, err = h264.NewEncoder(h264.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
-			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
+			Quality: own, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
 	case "h265":
 		e, err = h265.NewEncoder(h265.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
-			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
+			Quality: own, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
 	case "vp8":
 		e, err = vp8.NewEncoder(vp8.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
-			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key})
+			Quality: own, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key})
 	default:
 		log.Fatal("unknown codec")
 	}
@@ -102,7 +111,12 @@ func main() {
 			out = append(out, p.Data...)
 		}
 	}
-	if *lib == "gen2brain" {
+	if *codec == "vp8" && *lib == "gen2brain" {
+		gen2brainVP8(frames, h, *q, *effort, *workers, add)
+	} else if n, ok := strings.CutPrefix(*lib, "govpx-"); ok {
+		cpu, _ := strconv.Atoi(n)
+		govpxVP8(frames, h, *q, cpu, *workers, add)
+	} else if *lib == "gen2brain" {
 		out = gen2brainEncode(frames, h, *q)
 	} else if *lib != "vid" {
 		out = oops1(frames, h, *q, *rate, *lib == "oops1-best")
@@ -174,4 +188,64 @@ func oops1(frames []*vid.Frame, h y4m.Header, q, rate int, best bool) []byte {
 		log.Fatal(err)
 	}
 	return append(out, p...)
+}
+
+// gen2brainVP8 encodes with github.com/gen2brain/vpx: a key frame, then
+// frames that refer to the one before.
+func gen2brainVP8(frames []*vid.Frame, h y4m.Header, q, method, workers int, add func([]vid.Packet, error)) {
+	var e gen2vp8.Encoder
+	for i, f := range frames {
+		m := f.Image.(*image.YCbCr)
+		p := &gen2vp8.Picture{Y: m.Y, U: m.Cb, V: m.Cr, YStride: m.YStride, UVStride: m.CStride, Width: h.Width, Height: h.Height}
+		o := gen2vp8.EncodeOptions{Quality: q, Method: method, Threads: workers}
+		encode := e.EncodeInter
+		if i%250 == 0 {
+			encode = e.Encode
+		}
+		data, err := encode(p, o)
+		add([]vid.Packet{{Data: data, PTS: f.PTS, DTS: f.PTS, Key: i%250 == 0}}, err)
+	}
+}
+
+// govpxVP8 encodes with github.com/thesyncim/govpx, in two passes at a
+// constant quality. AutoAltRef stays off: with it, version 0.5.3 returns an
+// error or damaged pictures for two of our three clips.
+func govpxVP8(frames []*vid.Frame, h y4m.Header, q, cpu, workers int, add func([]vid.Packet, error)) {
+	o := govpx.EncoderOptions{Width: h.Width, Height: h.Height, TimebaseNum: h.RateDen, TimebaseDen: h.RateNum, Threads: workers,
+		RateControlMode: govpx.RateControlCQ, TargetBitrateKbps: 100000, CQLevel: q, MinQuantizer: 0, MaxQuantizer: 63, QuantizerRangeSet: true,
+		Deadline: govpx.DeadlineGoodQuality, CpuUsed: cpu, Tuning: govpx.TuneSSIM, KeyFrameInterval: 250}
+	picture := func(f *vid.Frame) govpx.Image {
+		m := f.Image.(*image.YCbCr)
+		return govpx.Image{Width: h.Width, Height: h.Height, Y: m.Y, U: m.Cb, V: m.Cr, YStride: m.YStride, UStride: m.CStride, VStride: m.CStride}
+	}
+	first, err := govpx.NewVP8Encoder(o)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var stats []govpx.FirstPassFrameStats
+	for i, f := range frames {
+		s, err := first.CollectFirstPassStats(picture(f), uint64(i), 1, 0)
+		if err != nil {
+			log.Fatal(err)
+		}
+		stats = append(stats, s)
+	}
+	o.TwoPassStats = govpx.FinalizeFirstPassStats(stats)
+	e, err := govpx.NewVP8Encoder(o)
+	if err != nil {
+		log.Fatal(err)
+	}
+	buf := make([]byte, 4*h.Width*h.Height)
+	packet := func(r govpx.EncodeResult, err error) bool {
+		if errors.Is(err, govpx.ErrFrameNotReady) {
+			return false
+		}
+		add([]vid.Packet{{Data: r.Data, Key: r.KeyFrame, PTS: frames[min(int(r.PTS), len(frames)-1)].PTS}}, err)
+		return true
+	}
+	for i, f := range frames {
+		packet(e.EncodeInto(buf, picture(f), uint64(i), 1, 0))
+	}
+	for packet(e.FlushInto(buf)) {
+	}
 }

@@ -58,8 +58,8 @@ const (
 )
 
 var efforts = [10]tuning{
-	1: {span: 4, half: 1, quarter: 1, settle: 1, ahead: 10},
-	2: {span: 6, half: 1, quarter: 1, settle: 1, ahead: 20, filter: true},
+	1: {span: 4, half: 1, quarter: 1, settle: 1, ahead: 10, once: true},
+	2: {span: 6, half: 1, quarter: 1, settle: 1, ahead: 20, once: true, filter: true},
 	3: {span: 8, half: 2, quarter: 1, settle: 1, modes: 1, ahead: 25, filter: true},
 	4: {span: 8, half: 2, quarter: 2, settle: 1, modes: 1, ahead: 30, split: 1, filter: true},
 	5: {span: 8, half: 2, quarter: 2, settle: 2, modes: 2, ahead: 40, split: 1, trellis: true, filter: true},
