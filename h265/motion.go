@@ -125,18 +125,39 @@ func (w *worker) neighbor(x, y, nx, ny int) *motion {
 // merge returns candidate number want of the ones that a block may copy.
 func (w *worker) merge(x, y, pw, ph, part, want int) motion {
 	h := w.s.header
+	n := w.candidates(x, y, pw, ph, part, want)
+	m := motion{ref: [2]int8{0, -1}}
+	if want < n {
+		m = w.merged[want]
+	} else {
+		// What is left stays in place, with one reference after the other.
+		refs := h.refs[0]
+		if h.kind == sliceB {
+			refs = min(refs, h.refs[1])
+			m.ref[1] = 0
+		}
+		if r := want - n; r < refs {
+			m.ref[0] = int8(r)
+			if h.kind == sliceB {
+				m.ref[1] = int8(r)
+			}
+		}
+	}
+	if pw+ph == 12 && m.ref[0] >= 0 && m.ref[1] >= 0 { // too small for two
+		m.ref[1], m.mv[1] = -1, mv{}
+	}
+	return m
+}
+
+// candidates fills w.merged with the motion of blocks nearby and returns their
+// number. It stops after number want.
+func (w *worker) candidates(x, y, pw, ph, part, want int) int {
+	h := w.s.header
 	level := uint(w.pps.mergeLevel)
-	small := pw+ph == 12
 	shape := w.part
 	if level > 2 && w.cuLog == 3 {
 		// All parts of a small unit share the candidates.
 		x, y, pw, ph, part, shape = w.cuX, w.cuY, 8, 8, 0, part2Nx2N
-	}
-	finish := func(m motion) motion {
-		if small && m.ref[0] >= 0 && m.ref[1] >= 0 {
-			m.ref[1], m.mv[1] = -1, mv{}
-		}
-		return m
 	}
 	// Blocks of one region do not depend on each other.
 	near := func(nx, ny int) *motion {
@@ -150,11 +171,11 @@ func (w *worker) merge(x, y, pw, ph, part, want int) motion {
 	var a1, b1 *motion
 	if part != 1 || shape != partNx2N && shape != partnLx2N && shape != partnRx2N {
 		if a1 = near(x-1, y+ph-1); a1 != nil {
-			if want == 0 {
-				return finish(*a1)
-			}
 			list[n] = *a1
 			n++
+			if want == 0 {
+				return n
+			}
 		}
 	}
 	if part != 1 || shape != part2NxN && shape != part2NxnU && shape != part2NxnD {
@@ -178,7 +199,7 @@ func (w *worker) merge(x, y, pw, ph, part, want int) motion {
 		}
 	}
 	if want < n {
-		return finish(list[want])
+		return n
 	}
 	if n < h.merge && h.temporal {
 		m := motion{ref: bothUnused}
@@ -196,7 +217,7 @@ func (w *worker) merge(x, y, pw, ph, part, want int) motion {
 		}
 	}
 	if want < n {
-		return finish(list[want])
+		return n
 	}
 	if h.kind == sliceB && n > 1 && n < h.merge {
 		// Mix the first list of one with the second of another.
@@ -208,26 +229,13 @@ func (w *worker) merge(x, y, pw, ph, part, want int) motion {
 				continue
 			}
 			list[n] = motion{mv: [2]mv{a.mv[0], b.mv[1]}, ref: [2]int8{r0, r1}}
-			if want == n {
-				return finish(list[n])
-			}
 			n++
+			if want < n {
+				return n
+			}
 		}
 	}
-	// What is left stays in place, with one reference after the other.
-	refs := h.refs[0]
-	m := motion{ref: [2]int8{0, -1}}
-	if h.kind == sliceB {
-		refs = min(refs, h.refs[1])
-		m.ref[1] = 0
-	}
-	if r := want - n; r < refs {
-		m.ref[0] = int8(r)
-		if h.kind == sliceB {
-			m.ref[1] = int8(r)
-		}
-	}
-	return finish(m)
+	return n
 }
 
 var mixes = [12][2]uint8{{0, 1}, {1, 0}, {0, 2}, {2, 0}, {1, 2}, {2, 1}, {0, 3}, {3, 0}, {1, 3}, {3, 1}, {2, 3}, {3, 2}}
@@ -305,6 +313,20 @@ func (w *worker) vectorFrom(col *picture, x, y, l, ref int) (mv, bool) {
 // predictVector returns the first or second prediction of a vector for
 // reference ref of list l.
 func (w *worker) predictVector(x, y, pw, ph, l, ref int, second bool) mv {
+	p, n := w.nearVectors(x, y, pw, ph, l, ref)
+	if i := int(b2u(second)); i < n {
+		return p[i]
+	} else if i == n && w.s.temporal {
+		if v, ok := w.temporalVector(x, y, pw, ph, l, ref); ok {
+			return v
+		}
+	}
+	return mv{}
+}
+
+// nearVectors returns the predictions that come from blocks nearby and their
+// number.
+func (w *worker) nearVectors(x, y, pw, ph, l, ref int) (p [2]mv, n int) {
 	h := w.s.header
 	id, poc, long := h.ids[l][ref&31], h.pocs[l][ref&15], h.longTerm[l][ref&15]
 	// same finds a vector to the same reference.
@@ -360,24 +382,14 @@ func (w *worker) predictVector(x, y, pw, ph, l, ref int, second bool) mv {
 			}
 		}
 	}
-	if hasA && hasB && a == b {
-		hasB = false
+	if hasA {
+		p[0], n = a, 1
 	}
-	if !hasA {
-		a, hasA, hasB = b, hasB, false
+	if hasB && (!hasA || a != b) {
+		p[n] = b
+		n++
 	}
-	switch {
-	case !second && hasA:
-		return a
-	case second && hasB:
-		return b
-	}
-	if h.temporal && hasA == second {
-		if v, ok := w.temporalVector(x, y, pw, ph, l, ref); ok {
-			return v
-		}
-	}
-	return mv{}
+	return p, n
 }
 
 // ceilLog2 is the number of bits that tell n values apart.

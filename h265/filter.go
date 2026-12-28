@@ -70,12 +70,17 @@ func (w *worker) readSao(rs int) {
 // filter runs the loop filters over a row of coding tree blocks. The last
 // eight lines wait for the row below.
 func (r *recon[T]) filter(w *worker, row int) {
-	s := w.sps
 	r.deblock(w, row, true)
 	r.deblock(w, row, false)
-	if !s.sao {
-		return
+	if w.sps.sao {
+		r.offsetRow(w, row)
 	}
+}
+
+// offsetRow applies the sample adaptive offsets after the deblocking of a row,
+// also to the last lines of the row above.
+func (r *recon[T]) offsetRow(w *worker, row int) {
+	s := w.sps
 	top, end := row<<s.ctb, (row+1)<<s.ctb-8
 	if row > 0 {
 		r.offset(w, row-1, top-8, top)

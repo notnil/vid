@@ -2,6 +2,16 @@ package h265
 
 // inter predicts a block from other pictures.
 func (r *recon[T]) inter(w *worker, x, y, pw, ph int, m *motion) {
+	var dst [3][]T
+	for c := range r.planes {
+		sx, sy := w.sps.scales(c)
+		dst[c] = r.p[c][y>>sy*r.stride[c]+x>>sx:]
+	}
+	r.interTo(w, &dst, &r.stride, x, y, pw, ph, m)
+}
+
+// interTo writes the prediction for a block to other planes.
+func (r *recon[T]) interTo(w *worker, to *[3][]T, strides *[3]int, x, y, pw, ph int, m *motion) {
 	s, h := w.sps, w.s.header
 	var pics [2][3][]T
 	for l, ref := range m.ref {
@@ -15,11 +25,10 @@ func (r *recon[T]) inter(w *worker, x, y, pw, ph int, m *motion) {
 	for c := range r.planes {
 		sx, sy := s.scales(c)
 		bw, bh := pw>>sx, ph>>sy
-		stride := r.stride[c]
-		dst := r.p[c][y>>sy*stride+x>>sx:]
+		stride, dst := strides[c], to[c]
 		depth := s.depth[min(c, 1)]
 		if depth > 12 {
-			r.interWide(w, dst, x>>sx, y>>sy, bw, bh, c, m, &pics)
+			r.interWide(w, dst, stride, x>>sx, y>>sy, bw, bh, c, m, &pics)
 			continue
 		}
 		top := int32(1)<<depth - 1
@@ -104,7 +113,7 @@ func (r *recon[T]) locate(w *worker, src []T, x, y, bw, bh, c int, v mv) (from [
 }
 
 // interWide is inter for one plane with samples of more than 12 bits.
-func (r *recon[T]) interWide(w *worker, dst []T, x, y, bw, bh, c int, m *motion, pics *[2][3][]T) {
+func (r *recon[T]) interWide(w *worker, dst []T, stride, x, y, bw, bh, c int, m *motion, pics *[2][3][]T) {
 	h := w.s.header
 	depth := w.sps.depth[min(c, 1)]
 	top := int32(1)<<depth - 1
@@ -121,7 +130,6 @@ func (r *recon[T]) interWide(w *worker, dst []T, x, y, bw, bh, c int, m *motion,
 		}
 		interpolate(r.wide[l][:], src, o, ss, bw, bh, taps, tapsV, fx, fy, uint(min(4, depth-8)), down)
 	}
-	stride := r.stride[c]
 	scale, off, d := [2]int64{}, int64(0), down
 	if h.weighted {
 		d += uint(h.denom[min(c, 1)])

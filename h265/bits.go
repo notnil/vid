@@ -92,3 +92,10 @@ func (r *bitReader) within(lo, hi int) int {
 	}
 	return v
 }
+
+func b2u(v bool) uint32 {
+	if v {
+		return 1
+	}
+	return 0
+}
