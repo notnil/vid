@@ -80,7 +80,9 @@ The output does not depend on the number of CPUs.
 ## Speed
 
 [BENCHMARKS.md](BENCHMARKS.md) compares the codecs with the other pure Go
-packages and with FFmpeg and x264. SUMMARY
+packages and with FFmpeg and x264. Decoding H.264 is 1.4 to 1.9 times as fast as
+in the fastest of the other packages, and takes about twice as long as in FFmpeg,
+which is C and assembly.
 
 ## Tests
 
