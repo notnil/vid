@@ -10,11 +10,13 @@ import (
 	"github.com/gen2brain/h264/avc"
 	"github.com/gen2brain/h265/hevc"
 	gen2vp8 "github.com/gen2brain/vpx/vp8"
+	gen2vp9 "github.com/gen2brain/vpx/vp9"
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
 	"github.com/notnil/vid/ivf"
 	"github.com/notnil/vid/vp8"
+	"github.com/notnil/vid/vp9"
 	go264 "github.com/oops1/go.264"
 	"github.com/thesyncim/goh264"
 	"github.com/thesyncim/govpx"
@@ -194,6 +196,52 @@ func thesyncim8(b *testing.B, data []byte) int {
 	return n
 }
 
+func ours9(b *testing.B, data []byte) int {
+	r, err := ivf.NewReader(bytes.NewReader(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	return decode(b, r, vp9.NewDecoder(nil))
+}
+
+func gen2brain9(b *testing.B, data []byte) int {
+	d := gen2vp9.Decoder{Threads: runtime.GOMAXPROCS(0)}
+	n := 0
+	packets(b, data, func(p []byte) error {
+		if err := d.Send(p); err != nil {
+			return err
+		}
+		for {
+			f, err := d.Receive()
+			if f == nil {
+				return err
+			}
+			f.Release()
+			n++
+		}
+	})
+	return n
+}
+
+func thesyncim9(b *testing.B, data []byte) int {
+	d, err := govpx.NewVP9Decoder(govpx.VP9DecoderOptions{Threads: runtime.GOMAXPROCS(0)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Close()
+	n := 0
+	packets(b, data, func(p []byte) error {
+		if err := d.Decode(p); err != nil {
+			return err
+		}
+		if _, ok := d.NextFrame(); ok {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
 type library struct {
 	name   string
 	decode func(*testing.B, []byte) int
@@ -209,6 +257,10 @@ func BenchmarkH265Decode(b *testing.B) {
 
 func BenchmarkVP8Decode(b *testing.B) {
 	compare(b, "VP8_FILE", library{"notnil", ours8}, library{"gen2brain", gen2brain8}, library{"thesyncim", thesyncim8})
+}
+
+func BenchmarkVP9Decode(b *testing.B) {
+	compare(b, "VP9_FILE", library{"notnil", ours9}, library{"gen2brain", gen2brain9}, library{"thesyncim", thesyncim9})
 }
 
 func compare(b *testing.B, file string, list ...library) {

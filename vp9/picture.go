@@ -12,6 +12,9 @@ import (
 // Vector code may read this far past the end of a plane.
 const margin = 64
 
+// Vector code may write this far to the right of a block.
+const slack = 32
+
 // sample is how the samples of a picture are stored.
 type sample interface{ uint8 | uint16 }
 
@@ -45,6 +48,7 @@ func newPicture(w, h int, f format, moves bool) *picture {
 		if c > 0 {
 			aw, ah = (w+63)&^63>>f.ssx, (h+63)&^63>>f.ssy
 		}
+		aw += slack
 		p.stride[c], p.rows[c] = aw, ah
 		if f.depth > 8 {
 			p.p16[c] = mem.Uint16.Get(aw*ah + margin)

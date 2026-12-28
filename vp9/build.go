@@ -17,7 +17,8 @@ type builder[T sample] struct {
 	scaled  *scaledSpace[T]
 
 	coeffs [1024]int16
-	deep   []int32 // if samples have more than 8 bits
+	space  transformSpace
+	deep   *deepSpace // if samples have more than 8 bits
 	filter filterSpace
 }
 
@@ -34,7 +35,7 @@ func (b *builder[T]) build(j *job) {
 		b.lines[c] = resize(b.lines[c], p.stride[c])
 	}
 	if j.h.depth > 8 && b.deep == nil {
-		b.deep = make([]int32, 1024)
+		b.deep = new(deepSpace)
 	}
 	b.filter.prepare(&j.h)
 	rows := (j.rows + 7) >> 3
@@ -161,15 +162,15 @@ func (b *builder[T]) addTransform(c, x, y, tx, kind int, tokens []uint32) []uint
 	lossless := b.j.h.lossless
 	if b.j.h.depth > 8 {
 		for i := range n {
-			b.deep[tokens[1+2*i]&1023] = int32(tokens[2+2*i])
+			b.deep.coeffs[tokens[1+2*i]&1023] = int32(tokens[2+2*i])
 		}
 		out := any(dst).([]uint16)
 		if lossless {
-			hadamard(out, stride, b.deep, mask, b.j.h.depth)
+			hadamard(out, stride, b.deep.coeffs[:], mask, b.j.h.depth)
 		} else {
-			inverseDeep(out, stride, b.deep, tx, kind, mask, b.j.h.depth)
+			inverseDeep(out, stride, tx, kind, mask, b.j.h.depth, b.deep)
 		}
-		clear(b.deep[:(mask|(lineLen-1))+1])
+		clear(b.deep.coeffs[:(mask|(lineLen-1))+1])
 		return tokens[1+2*n:]
 	}
 	for _, t := range tokens[1 : 1+n] {
@@ -179,7 +180,7 @@ func (b *builder[T]) addTransform(c, x, y, tx, kind int, tokens []uint32) []uint
 	if lossless {
 		hadamard(out, stride, b.coeffs[:], mask, 8)
 	} else {
-		inverse(out, stride, &b.coeffs, tx, kind, mask)
+		inverse(out, stride, &b.coeffs, tx, kind, mask, &b.space)
 	}
 	clear(b.coeffs[:(mask|(lineLen-1))+1])
 	return tokens[1+n:]

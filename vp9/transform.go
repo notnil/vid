@@ -2,6 +2,12 @@ package vp9
 
 //go:generate go run ./gen
 
+// transformSpace is memory for the values between the two directions.
+type transformSpace struct{ a, b [1024]int16 }
+
+// deepSpace is that for samples of more than 8 bits, and the coefficients.
+type deepSpace struct{ coeffs, a, b [1024]int32 }
+
 func clip16(v int32) int32 { return min(max(v, -32768), 32767) }
 
 func round16(v int32) int32 { return clip16((v + 1<<13) >> 14) }
@@ -39,9 +45,9 @@ func part(last, n int) int {
 
 // inverseScalar adds the inverse transform of coefficients to dst. The mask
 // has all bits of the positions of coefficients that are not zero.
-func inverseScalar(dst []uint8, stride int, coeffs *[1024]int16, tx, kind, mask int) {
-	var a, b [1024]int16
-	pass(&a, &b, coeffs, tx, kind, mask, &cosines, &sines)
+func inverseScalar(dst []uint8, stride int, coeffs *[1024]int16, tx, kind, mask int, s *transformSpace) {
+	a, b := &s.a, &s.b
+	pass(a, b, coeffs, tx, kind, mask, &cosines, &sines)
 	n := 4 << tx
 	shift := finalShift[tx]
 	r := int32(1) << (shift - 1)
@@ -70,15 +76,19 @@ func pass[T int16 | int32](a, b, coeffs *[1024]T, tx, kind, mask int, cosines *[
 			b[o*lineLen+x] = a[x*lineLen+o]
 		}
 	}
+	// Lines without coefficients can be left from before.
+	for o := min(lastY+1, n); o < n; o++ {
+		clear(b[o*lineLen:][:n])
+	}
 	for o := range n {
 		down(a, b, o)
 	}
 }
 
 // inverseDeep is inverse for samples of more than 8 bits.
-func inverseDeep(dst []uint16, stride int, coeffs []int32, tx, kind, mask, depth int) {
-	var a, b [1024]int32
-	pass(&a, &b, (*[1024]int32)(coeffs), tx, kind, mask, &cosinesDeep, &sinesDeep)
+func inverseDeep(dst []uint16, stride int, tx, kind, mask, depth int, s *deepSpace) {
+	a, b := &s.a, &s.b
+	pass(a, b, &s.coeffs, tx, kind, mask, &cosinesDeep, &sinesDeep)
 	n := 4 << tx
 	shift := finalShift[tx]
 	limit := int64(1)<<depth - 1
