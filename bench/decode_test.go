@@ -9,11 +9,15 @@ import (
 
 	"github.com/gen2brain/h264/avc"
 	"github.com/gen2brain/h265/hevc"
+	gen2vp8 "github.com/gen2brain/vpx/vp8"
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
+	"github.com/notnil/vid/ivf"
+	"github.com/notnil/vid/vp8"
 	go264 "github.com/oops1/go.264"
 	"github.com/thesyncim/goh264"
+	"github.com/thesyncim/govpx"
 )
 
 func ours(b *testing.B, data []byte) int {
@@ -126,6 +130,70 @@ func gen2brain265(b *testing.B, data []byte) int {
 	return n + len(d.Flush())
 }
 
+func ours8(b *testing.B, data []byte) int {
+	r, err := ivf.NewReader(bytes.NewReader(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	return decode(b, r, vp8.NewDecoder(nil))
+}
+
+// packets calls fn for each packet of an IVF file.
+func packets(b *testing.B, data []byte, fn func([]byte) error) {
+	r, err := ivf.NewReader(bytes.NewReader(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for {
+		p, err := r.Next()
+		if err == io.EOF {
+			return
+		}
+		if err == nil {
+			err = fn(p.Data)
+		}
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func gen2brain8(b *testing.B, data []byte) int {
+	v := gen2vp8.Video{}
+	n := 0
+	take := func(fs []*gen2vp8.Frame, err error) error {
+		n += len(fs)
+		for _, f := range fs {
+			f.Release()
+		}
+		return err
+	}
+	packets(b, data, func(p []byte) error { return take(v.Decode(p)) })
+	if err := take(v.Flush()); err != nil {
+		b.Fatal(err)
+	}
+	return n
+}
+
+func thesyncim8(b *testing.B, data []byte) int {
+	d, err := govpx.NewVP8Decoder(govpx.DecoderOptions{Threads: runtime.GOMAXPROCS(0)})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer d.Close()
+	n := 0
+	packets(b, data, func(p []byte) error {
+		if err := d.Decode(p); err != nil {
+			return err
+		}
+		if _, ok := d.NextFrame(); ok {
+			n++
+		}
+		return nil
+	})
+	return n
+}
+
 type library struct {
 	name   string
 	decode func(*testing.B, []byte) int
@@ -137,6 +205,10 @@ func BenchmarkH264Decode(b *testing.B) {
 
 func BenchmarkH265Decode(b *testing.B) {
 	compare(b, "H265_FILE", library{"notnil", ours265}, library{"gen2brain", gen2brain265})
+}
+
+func BenchmarkVP8Decode(b *testing.B) {
+	compare(b, "VP8_FILE", library{"notnil", ours8}, library{"gen2brain", gen2brain8}, library{"thesyncim", thesyncim8})
 }
 
 func compare(b *testing.B, file string, list ...library) {
