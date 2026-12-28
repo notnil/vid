@@ -6,6 +6,7 @@ type limits struct{ edge, inner, high uint8 }
 // filterSpace is what the loop filter needs for a picture.
 type filterSpace struct {
 	limits [64]limits
+	line   [8]run // along an edge
 }
 
 func (f *filterSpace) prepare(h *header) {
@@ -76,55 +77,92 @@ func (b *builder[T]) filterSquare(plane, row, col int) {
 		}
 	}
 	for pass := range 2 {
+		down := pass == 1
 		edges, runs := 16>>ssx, rows
-		if pass == 1 {
+		if down {
 			edges, runs = 16>>ssy, cols
 		}
 		for edge := range edges {
-			for run := range runs {
+			line := &b.filter.line
+			*line = [8]run{}
+			any := false
+			for i := range runs {
 				var x, y int
 				var c *cell
-				if pass == 0 {
-					x, y = col*8+edge*(4<<ssx), row*8+run<<(3+ssy)
-					c = &cells[run*cols+edge>>1]
+				var size uint8
+				if down {
+					x, y = col*8+i<<(3+ssx), row*8+edge*(4<<ssy)
+					c = &cells[(edge>>1*cols+i)&63]
+					size = c.by
 				} else {
-					x, y = col*8+run<<(3+ssx), row*8+edge*(4<<ssy)
-					c = &cells[edge>>1*cols+run]
+					x, y = col*8+edge*(4<<ssx), row*8+i<<(3+ssy)
+					c = &cells[(i*cols+edge>>1)&63]
+					size = c.bx
 				}
-				if c.level == 0 || x >= 8*j.cols || y >= 8*j.rows || pass == 0 && x == 0 || pass == 1 && y == 0 {
+				if c.level == 0 { // also outside of the picture
 					continue
 				}
-				var ofBlock bool
-				if pass == 0 {
-					ofBlock = x&int(c.bx) == 0
-				} else {
-					ofBlock = y&int(c.by) == 0
+				at, end := x, 8*j.cols
+				if down {
+					at, end = y, 8*j.rows
+				}
+				if at == 0 || at >= end {
+					continue
 				}
 				ofTransform := edge&(1<<c.tx-1) == 0
-				if pass == 1 && ssx == 1 && j.cols&1 != 0 && edge&1 != 0 && x+8 >= j.cols*8 {
+				if down && ssx == 1 && j.cols&1 != 0 && edge&1 != 0 && x+8 >= j.cols*8 {
 					ofTransform = false
 				}
-				if !ofBlock && !(ofTransform && c.coded) {
+				if at&int(size) != 0 && !(ofTransform && c.coded) {
 					continue
 				}
-				size := min(tx16, int(c.tx))
-				if size == tx4 && edge&7 == 0 {
-					size = tx8
+				width := uint8(4)
+				switch {
+				case c.tx == tx4 && edge&7 != 0:
+				case c.tx < tx16 || !down && ssx == 1 && x>>3 == j.cols-1 || down && ssy == 1 && y>>3 == j.rows-1:
+					width = 8
+				default:
+					width = 16
 				}
-				if size == tx16 && (pass == 0 && ssx == 1 && x>>3 == j.cols-1 || pass == 1 && ssy == 1 && y>>3 == j.rows-1) {
-					size = tx8
+				line[i] = run{width, b.filter.limits[c.level&63]}
+				any = true
+			}
+			if !any {
+				continue
+			}
+			o := row*8>>ssy*stride + col*8>>ssx
+			for i := 0; i < runs; i += 2 {
+				if line[i].width|line[i+1].width == 0 {
+					continue
 				}
-				var n, across, along int
-				if pass == 0 {
-					n = min(8, (8*j.rows-y+ssy)>>ssy)
-					across, along = 1, stride
+				if down {
+					b.kernels.edge(pix, o+4*edge*stride+8*i, stride, true, &line[i], &line[i+1], j.h.depth)
 				} else {
-					n = min(8, (8*j.cols-x+ssx)>>ssx)
-					across, along = stride, 1
+					b.kernels.edge(pix, o+4*edge+8*i*stride, stride, false, &line[i], &line[i+1], j.h.depth)
 				}
-				filterEdge(pix, y>>ssy*stride+x>>ssx, across, along, n, size, b.filter.limits[c.level&63], j.h.depth)
 			}
 		}
+	}
+}
+
+// run is what to do with 8 samples along an edge.
+type run struct {
+	width uint8 // of the filter, or zero
+	limits
+}
+
+// edgeScalar filters 16 samples along an edge, which goes across if across is
+// set, and down otherwise. The first one after it is p[o].
+func edgeScalar[T sample](p []T, o, stride int, across bool, a, b *run, depth int) {
+	step, along := 1, stride
+	if across {
+		step, along = stride, 1
+	}
+	if a.width > 0 {
+		filterEdge(p, o, step, along, 8, int(a.width), a.limits, depth)
+	}
+	if b.width > 0 {
+		filterEdge(p, o+8*along, step, along, 8, int(b.width), b.limits, depth)
 	}
 }
 
@@ -164,8 +202,8 @@ func filterEdge[T sample](p []T, o, across, along, n, size int, l limits, depth 
 		case difference(p3, p2) > inner || difference(p2, p1) > inner || difference(p1, p0) > inner ||
 			difference(q1, q0) > inner || difference(q2, q1) > inner || difference(q3, q2) > inner ||
 			2*difference(p0, q0)+difference(p1, q1)/2 > edge:
-		case size >= tx8 && flat(p1, p2, p3, q1, q2, q3):
-			if size >= tx16 && flat(at(-8), at(-7), at(-6), at(-5), at(4), at(5), at(6), at(7)) {
+		case size >= 8 && flat(p1, p2, p3, q1, q2, q3):
+			if size >= 16 && flat(at(-8), at(-7), at(-6), at(-5), at(4), at(5), at(6), at(7)) {
 				var v [16 + 14]int32 // with the outer samples repeated
 				for i := range v {
 					v[i] = at(min(max(i-7-8, -8), 7))

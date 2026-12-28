@@ -12,6 +12,7 @@ type kernels[T sample] struct {
 	// across and down run a filter over the samples at src[o].
 	across, down func(dst []T, ds int, src []T, o, stride, w, h int, taps *[8]int16, limit int32)
 	average      func(dst []T, ds int, src []T, ss, w, h int)
+	edge         func(p []T, o, stride int, across bool, a, b *run, depth int)
 }
 
 func scalarKernels[T sample]() kernels[T] {
@@ -23,6 +24,7 @@ func scalarKernels[T sample]() kernels[T] {
 			filterScalar(dst, ds, src, o, stride, stride, w, h, taps, limit)
 		},
 		average: averageScalar[T],
+		edge:    edgeScalar[T],
 	}
 }
 

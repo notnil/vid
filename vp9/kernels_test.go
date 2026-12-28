@@ -90,3 +90,40 @@ func TestTransforms(t *testing.T) {
 		}
 	}
 }
+
+func testEdges[T sample](t *testing.T, depth int) {
+	rnd := rand.New(rand.NewPCG(1, uint64(depth)))
+	const stride = 48
+	limit := 1<<depth - 1
+	scalar, vector := scalarKernels[T](), newKernels[T]()
+	var f filterSpace
+	var h header
+	h.loop.sharpness = rnd.IntN(8)
+	f.prepare(&h)
+	for range 50000 {
+		a := make([]T, stride*32)
+		// Smooth samples with some noise, so that all filters are in use.
+		noise, step := 1+rnd.IntN(8)<<(depth-8), rnd.IntN(3)<<(depth-8)
+		base := rnd.IntN(limit + 1)
+		for i := range a {
+			a[i] = T(min(max(base+(i%stride+i/stride)/8*step+rnd.IntN(noise), 0), limit))
+		}
+		b := slices.Clone(a)
+		widths := [4]uint8{0, 4, 8, 16}
+		r := run{widths[rnd.IntN(4)], f.limits[1+rnd.IntN(63)]}
+		s := run{widths[rnd.IntN(4)], f.limits[1+rnd.IntN(63)]}
+		across := rnd.IntN(2) > 0
+		o := 8*stride + 8
+		scalar.edge(a, o, stride, across, &r, &s, depth)
+		vector.edge(b, o, stride, across, &r, &s, depth)
+		if !slices.Equal(a, b) {
+			t.Fatalf("%v %v %v", across, r, s)
+		}
+	}
+}
+
+func TestEdges(t *testing.T) {
+	t.Run("8", func(t *testing.T) { testEdges[uint8](t, 8) })
+	t.Run("10", func(t *testing.T) { testEdges[uint16](t, 10) })
+	t.Run("12", func(t *testing.T) { testEdges[uint16](t, 12) })
+}

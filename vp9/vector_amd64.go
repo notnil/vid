@@ -70,9 +70,9 @@ func newKernels[T sample]() kernels[T] {
 	k := scalarKernels[T]()
 	if hasAVX2 {
 		if p, ok := any(&k).(*kernels[uint8]); ok {
-			*p = kernels[uint8]{acrossBytes, downBytes, averageBytes}
+			*p = kernels[uint8]{acrossBytes, downBytes, averageBytes, edgeBytes}
 		} else {
-			*any(&k).(*kernels[uint16]) = kernels[uint16]{acrossWords, downWords, averageWords}
+			*any(&k).(*kernels[uint16]) = kernels[uint16]{acrossWords, downWords, averageWords, edgeWords}
 		}
 	}
 	return k
@@ -331,9 +331,11 @@ func inverse(dst []uint8, stride int, coeffs *[1024]int16, tx, kind, mask int, s
 	}
 	down(a, b, 0)
 
-	shift := uint64(finalShift[tx])
-	r, top := splat(1<<(shift-1)), splat(255)
-	at := func(i int) i16 { return load((*[16]int16)(a[i:])).AddSaturated(r).ShiftAllRight(shift) }
+	// A shift by a variable amount would go through a legacy SSE instruction,
+	// which stalls. The upper half of a product does the same.
+	shift := finalShift[tx]
+	r, scale, top := splat(1<<(shift-1)), splat(1<<(16-shift)), splat(255)
+	at := func(i int) i16 { return load((*[16]int16)(a[i:])).AddSaturated(r).MulHigh(scale) }
 	if tx == tx32 {
 		for y := range 32 {
 			p := (*[32]uint8)(dst[y*stride:])
