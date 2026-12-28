@@ -115,7 +115,7 @@ def main():
         done = dict(zip(todo, ex.map(lambda a: encode(*a), todo)))
     p('\n## H.264 encoding\n')
     p('How much larger files are than those of x264 with the preset medium, on average at equal quality (BD rate over the '
-      'constant rate factors 20 to 35). x264 runs with `-tune ssim`. Less is better.\n')
+      'constant rate factors 20 to 35). x264 runs with `-tune ssim`. Less is better. go.264 runs with its defaults plus CABAC and the 8x8 transform; its slower modes took more than a second per frame.\n')
     p('| Encoder | ' + ' | '.join(f'{c} PSNR | {c} SSIM' for c, _ in CLIPS) + ' |\n|---|' + '--:|' * 6)
     for n in names:
         cells = []
@@ -145,4 +145,5 @@ def main():
     p('\nThe clips are ' + ', '.join(f'{c} ({d})' for c, d in CLIPS) + '. They are not part of the repository.')
 
 
-main()
+if __name__ == "__main__":
+    main()
