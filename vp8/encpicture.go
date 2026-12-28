@@ -142,7 +142,6 @@ func (e *Encoder) search() {
 	p := e.pic
 	var next atomic.Int32
 	work := func(x *encWorker) {
-		x.e, x.k, x.tune, x.price = e, &kernels, &e.tune, &e.price
 		x.h, x.mbw, x.mbh, x.filters = &p.h, p.mbw, p.mbh, &sixTap
 		for ref, s := range p.refs {
 			x.worker.refs[ref] = nil
@@ -374,6 +373,7 @@ func (e *Encoder) complete(refer bool) {
 }
 
 // write puts the frame together.
+// It returns nil if the modes do not fit into the first partition.
 func (e *Encoder) write() []byte {
 	p := e.pic
 	h := &p.h
@@ -388,11 +388,11 @@ func (e *Encoder) write() []byte {
 	}
 
 	// Probabilities of the coefficients.
-	n := make(counts, nPlane*nBand*nContext*nProb)
+	n := e.seen.reset(nPlane * nBand * nContext * nProb)
 	var mu sync.Mutex
 	var next atomic.Int32
-	e.each(p.mbh, func(*encWorker) {
-		own := make(counts, len(n))
+	e.each(p.mbh, func(x *encWorker) {
+		own := x.seen.reset(len(n))
 		for {
 			y := int(next.Add(1)) - 1
 			if y >= p.mbh {
@@ -407,7 +407,7 @@ func (e *Encoder) write() []byte {
 		}
 		mu.Unlock()
 	})
-	flat := make([]uint8, 0, len(n))
+	flat := e.flat[:0]
 	old := h.probs.tokens
 	i := 0
 	for a := range old {
@@ -428,7 +428,8 @@ func (e *Encoder) write() []byte {
 	}
 
 	// The first partition.
-	m := make(counts, pCount)
+	e.flat = flat
+	m := e.seen.reset(pCount)
 	first.count(m)
 	probs := make([]uint8, pCount)
 	for i := range probs {
@@ -540,6 +541,9 @@ func (e *Encoder) write() []byte {
 	}
 	first.write(w, probs)
 	head := w.finish()
+	if len(head) > maxFirst {
+		return nil
+	}
 
 	// The coefficients.
 	var turn atomic.Int32

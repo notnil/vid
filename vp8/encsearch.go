@@ -46,6 +46,9 @@ type encWorker struct {
 	uvBits int
 	starts []mv
 	band   []uint8
+	preds  [nPred + 2][16]uint8
+	from   [3]mv // where the search for a part begins
+	seen   counts
 }
 
 // part is the chroma of a macroblock, once it is coded.
@@ -575,10 +578,10 @@ func (x *encWorker) divide(b area, r *surface, ref uint8, above, left *macrobloc
 		}
 		add(c)
 	}
-	var from [3]mv
+	from := &x.from
 	try(2, func(int) []mv { from[0] = start; return from[:1] })
-	try(0, func(i int) []mv { from = [3]mv{start, quarter[2*i], quarter[2*i+1]}; return from[:] })
-	try(1, func(i int) []mv { from = [3]mv{start, quarter[i], quarter[i+2]}; return from[:] })
+	try(0, func(i int) []mv { *from = [3]mv{start, quarter[2*i], quarter[2*i+1]}; return from[:] })
+	try(1, func(i int) []mv { *from = [3]mv{start, quarter[i], quarter[i+2]}; return from[:] })
 	if x.tune.split > 1 {
 		try(3, func(i int) []mv { from[0] = quarter[i>>3*2+i>>1&1]; return from[:1] })
 	}
@@ -740,7 +743,7 @@ func (x *encWorker) smallBlocks(mx int, t *trial, limit float32, most int32) {
 		if f.h.key {
 			costs = &modeCosts4[topM[i&3]][leftM[i>>2]]
 		}
-		var preds [nPred + 2][16]uint8
+		preds := &x.preds
 		for m := range uint8(nPred) {
 			predict4(b, o, m)
 			p := &preds[m]
@@ -749,7 +752,7 @@ func (x *encWorker) smallBlocks(mx int, t *trial, limit float32, most int32) {
 			}
 		}
 		var sums [nPred + 2]int32
-		rankModes(src, &preds, &sums)
+		rankModes(src, preds, &sums)
 		var rank [nPred]int32
 		var order [nPred]uint8
 		for m := range uint8(nPred) {

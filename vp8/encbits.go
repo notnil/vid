@@ -103,6 +103,13 @@ func (t *tape) fixed(b bool, prob uint8) bool { return t.bit(b, fixedProb|int(pr
 
 type counts [][2]uint32
 
+// reset returns n counts of zero.
+func (c *counts) reset(n int) counts {
+	*c = resize(*c, n)
+	clear(*c)
+	return *c
+}
+
 func (t tape) count(c counts) {
 	for _, v := range t {
 		if v>>1 < fixedProb {

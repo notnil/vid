@@ -91,6 +91,8 @@ type Encoder struct {
 	modes     tape
 	first     boolWriter
 	parts     [8]boolWriter
+	seen      counts
+	flat      []uint8 // the probabilities of all coefficients
 	gates     []par.Gate
 	lastLevel int
 
@@ -128,7 +130,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		e.tune.ahead = 0
 	}
 	for range o.Workers {
-		e.workers = append(e.workers, &encWorker{})
+		e.workers = append(e.workers, &encWorker{e: e, k: &kernels, tune: &e.tune, price: &e.price})
 	}
 	e.pic = &encPicture{mbw: (o.Width + 15) / 16, mbh: (o.Height + 15) / 16}
 	e.look.Init(look.Options{Workers: o.Workers, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Long: groupLength, Around: blendReach, Tree: 1.8, Spread: 1.3})
@@ -173,28 +175,29 @@ func (e *Encoder) Encode(f *vid.Frame) ([]vid.Packet, error) {
 	src.PTS, src.Dur, src.Force = f.PTS, f.Duration, f.Key
 	e.input++
 	e.look.Push(src)
-	e.advance(false)
-	return e.out, nil
+	err := e.advance(false)
+	return e.out, err
 }
 
 // Flush returns the remaining packets. The next frame starts anew.
 func (e *Encoder) Flush() ([]vid.Packet, error) {
 	e.out = e.out[:0]
-	e.advance(true)
+	err := e.advance(true)
 	for i, r := range e.refs {
 		r.release()
 		e.refs[i] = nil
 	}
 	e.look.Reset()
-	return e.out, nil
+	e.hidden = nil
+	return e.out, err
 }
 
 // advance encodes the frames that the lookahead has decided about.
-func (e *Encoder) advance(flush bool) {
+func (e *Encoder) advance(flush bool) (err error) {
 	for {
 		group := e.look.Next(flush)
 		if group == nil {
-			return
+			return err
 		}
 		e.series = append(e.series[:0], group...)
 		if group[0].Early {
@@ -206,9 +209,11 @@ func (e *Encoder) advance(flush bool) {
 			if i == 0 {
 				e.at = len(group) - 1
 			}
-			e.encode(f)
+			if err == nil {
+				err = e.encode(f)
+			}
 		}
-		if f := group[0]; f.Early {
+		if f := group[0]; f.Early && err == nil {
 			e.repeat(f)
 		}
 		for _, f := range group {
@@ -217,8 +222,13 @@ func (e *Encoder) advance(flush bool) {
 	}
 }
 
+// maxFirst is the largest size of the first partition.
+var maxFirst = 1<<19 - 1
+
+var errLarge = errors.New("vp8: the picture has more details than the format can hold; use a higher Quality value or a smaller size")
+
 // encode encodes a frame.
-func (e *Encoder) encode(f *look.Frame) {
+func (e *Encoder) encode(f *look.Frame) error {
 	var job look.Job
 	job.Done = make(chan struct{})
 	qp := e.rate.Choose(&e.look, f, &job)
@@ -235,8 +245,53 @@ func (e *Encoder) encode(f *look.Frame) {
 
 	p := e.pic
 	p.src = f
+	defer func() { p.cur.release(); p.cur = nil }()
 	p.cur = newSurface(p.mbw, p.mbh)
 	p.cur.number = f.Number
+	h := &p.h
+	data := e.attempt(f, qps)
+	if data == nil {
+		// The modes take too much space. This happens with pictures of more
+		// than about 40 million pixels.
+		fine := e.tune
+		e.tune.split, e.tune.modes = 0, 0
+		data = e.attempt(f, qps)
+		e.tune = fine
+		if data == nil {
+			close(job.Done)
+			return errLarge
+		}
+	}
+	if inspect != nil && !early {
+		inspect(e.visible(p.cur))
+	}
+	e.probs = h.probs
+	if !h.key {
+		e.last = *h
+	}
+	for i := refLast; i <= refAlt; i++ {
+		if h.refresh[i] {
+			e.refs[i].release()
+			p.cur.retain()
+			e.refs[i] = p.cur
+		}
+	}
+	job.Size = len(data)
+	close(job.Done)
+	if early {
+		// It is not shown, and has to be decoded after the frame before it.
+		e.hidden = e.refs[refAlt]
+		e.out = append(e.out, vid.Packet{Data: data, PTS: e.shown + 1, DTS: e.shown + 1})
+		return nil
+	}
+	e.shown = f.PTS
+	e.out = append(e.out, vid.Packet{Data: data, PTS: f.PTS, DTS: f.PTS, Duration: f.Dur, Key: f.Key})
+	return nil
+}
+
+// attempt searches and writes a frame. It returns nil if that fails.
+func (e *Encoder) attempt(f *look.Frame, qps []int8) []byte {
+	p, early := e.pic, f.Early
 	p.refs = [4]*surface{}
 	h := &p.h
 	*h = header{key: f.Key, show: !early, useDelta: true, refDelta: [4]int{2, 0, -2, -2}, modeDelta: [4]int{4, -2, 2, 4}}
@@ -263,33 +318,10 @@ func (e *Encoder) encode(f *look.Frame) {
 	p.assign()
 	e.chooseFilter()
 	data := e.write()
-	e.complete(true)
-	if inspect != nil && !early {
-		inspect(e.visible(p.cur))
+	if data != nil {
+		e.complete(true)
 	}
-	e.probs = h.probs
-	if !h.key {
-		e.last = *h
-	}
-	for i := refLast; i <= refAlt; i++ {
-		if h.refresh[i] {
-			e.refs[i].release()
-			p.cur.retain()
-			e.refs[i] = p.cur
-		}
-	}
-	p.cur.release()
-	p.cur = nil
-	job.Size = len(data)
-	close(job.Done)
-	if early {
-		// It is not shown, and has to be decoded after the frame before it.
-		e.hidden = e.refs[refAlt]
-		e.out = append(e.out, vid.Packet{Data: data, PTS: e.shown + 1, DTS: e.shown + 1})
-		return
-	}
-	e.shown = f.PTS
-	e.out = append(e.out, vid.Packet{Data: data, PTS: f.PTS, DTS: f.PTS, Duration: f.Dur, Key: f.Key})
+	return data
 }
 
 // repeat shows the frame that was sent early.
