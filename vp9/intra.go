@@ -10,8 +10,9 @@ func fill[T sample](p []T, v T) {
 	}
 }
 
-// predictIntra predicts the samples of a transform from those around it.
-func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasRight bool) {
+// predictIntra predicts the samples of a transform from those around it, and
+// writes them to dst.
+func (b *builder[T]) predictIntra(dst []T, ds, c, x, y int, mode uint8, tx int, hasLeft, hasRight bool) {
 	j := b.j
 	p := j.p
 	pix, stride := b.pix[c], p.stride[c]
@@ -44,8 +45,8 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 			fill(above[:1+most], base-1)
 		} else {
 			line := b.lines[c]
-			if o := x; y&(64>>p.shiftY(c)-1) != 0 {
-				line = pix[at-stride-o:][:stride]
+			if b.unfiltered || y&(64>>p.shiftY(c)-1) != 0 {
+				line = pix[at-stride-x:][:stride]
 			}
 			m := n
 			if n == 4 && hasRight {
@@ -61,7 +62,6 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 		}
 	}
 
-	dst := pix[at:]
 	top := above[1:]
 	switch mode {
 	case dcPred:
@@ -83,21 +83,21 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 			v = T((s + uint32(count)/2) / uint32(count))
 		}
 		for i := range n {
-			fill(dst[i*stride:][:n], v)
+			fill(dst[i*ds:][:n], v)
 		}
 	case vPred:
 		for i := range n {
-			copy(dst[i*stride:][:n], top)
+			copy(dst[i*ds:][:n], top)
 		}
 	case hPred:
 		for i, v := range left {
-			fill(dst[i*stride:][:n], v)
+			fill(dst[i*ds:][:n], v)
 		}
 	case tmPred:
 		limit := int32(1)<<j.h.depth - 1
 		for i, l := range left {
 			d := int32(l) - int32(above[0])
-			row := dst[i*stride:][:n]
+			row := dst[i*ds:][:n]
 			for x := range row {
 				row[x] = T(min(max(int32(top[x])+d, 0), limit))
 			}
@@ -110,10 +110,10 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 		}
 		line[2*n-2] = top[2*n-1]
 		for i := range n {
-			copy(dst[i*stride:][:n], line[i:])
+			copy(dst[i*ds:][:n], line[i:])
 		}
 	case d63Pred:
-		b.predict63(dst, stride, n)
+		b.predict63(dst, ds, n)
 	case d207Pred:
 		// Averages of two and of three take turns.
 		var line [96]T
@@ -123,7 +123,7 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 		}
 		fill(line[2*n-2:3*n], left[n-1])
 		for i := range n {
-			copy(dst[i*stride:][:n], line[2*i:])
+			copy(dst[i*ds:][:n], line[2*i:])
 		}
 	default:
 		// The samples from the bottom left to the top right in one line, with
@@ -140,7 +140,7 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 				line[i] = average3(ring[i], ring[i+1], ring[i+2])
 			}
 			for i := range n {
-				copy(dst[i*stride:][:n], line[n-1-i:])
+				copy(dst[i*ds:][:n], line[n-1-i:])
 			}
 		case d117Pred:
 			// Rows in turn have averages of two and of three, and continue on
@@ -156,8 +156,8 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 				odd[h-1-i] = average3(ring[n-3-2*i], ring[n-2-2*i], ring[n-1-2*i])
 			}
 			for i := range h {
-				copy(dst[2*i*stride:][:n], even[h-i:])
-				copy(dst[(2*i+1)*stride:][:n], odd[h-i:])
+				copy(dst[2*i*ds:][:n], even[h-i:])
+				copy(dst[(2*i+1)*ds:][:n], odd[h-i:])
 			}
 		default: // d153Pred
 			var line [96]T
@@ -169,7 +169,7 @@ func (b *builder[T]) predictIntra(c, x, y int, mode uint8, tx int, hasLeft, hasR
 				line[2*n+i] = average3(ring[n+i], ring[n+i+1], ring[n+i+2])
 			}
 			for i := range n {
-				copy(dst[i*stride:][:n], line[2*(n-1-i):])
+				copy(dst[i*ds:][:n], line[2*(n-1-i):])
 			}
 		}
 	}

@@ -4,8 +4,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
-
-	"github.com/notnil/vid/internal/fdct"
 )
 
 // TestEncKernels compares the vector code with the scalar one.
@@ -35,25 +33,7 @@ func TestEncKernels(t *testing.T) {
 	for range 3000 {
 		fill(p)
 		fill(q)
-		a, b := p[r.IntN(20):], q[r.IntN(20):]
-		size := 4 << r.IntN(4)
-		var res, out [4]fdct.Lanes
-		check("residual", plain.residual(&res, a, stride, b, stride, size) == fast.residual(&out, a, stride, b, stride, size))
-		for y := range size {
-			for x := range size {
-				check("residual", res[x>>3][y][x&7] == out[x>>3][y][x&7])
-			}
-		}
-		var co [64]float32
-		for i := range co {
-			co[i] = (r.Float32() - 0.5) * 2000
-		}
-		var l, k [64]int32
-		inv := r.Float32()
-		plain.levels(l[:], co[:], inv)
-		fast.levels(k[:], co[:], inv)
-		check("levels", l == k)
-
+		a := p[r.IntN(20):]
 		width := 1 + r.IntN(300)
 		var f, g [3][]uint8
 		for i := range f {

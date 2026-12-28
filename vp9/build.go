@@ -7,6 +7,8 @@ type builder[T sample] struct {
 
 	// The last lines of the row of superblocks above, before the loop filter.
 	lines [3][]T
+	// unfiltered is set if the picture itself still has them, as in the encoder.
+	unfiltered bool
 
 	kernels kernels[T]
 	above   [1 + 64]T // the samples above a transform, after the one at the corner
@@ -111,7 +113,7 @@ func (b *builder[T]) intra(k *block, tokens []uint32, x0 int) []uint32 {
 						mode = k.modes[2*y+x]
 					}
 				}
-				b.predictIntra(c, px+4*x, py+4*y, mode, tx, x > 0 || int(k.x) > x0, x+n < wide)
+				b.predictIntra(b.pix[c][(py+4*y)*p.stride[c]+px+4*x:], p.stride[c], c, px+4*x, py+4*y, mode, tx, x > 0 || int(k.x) > x0, x+n < wide)
 				if k.coded {
 					kind := dctDct
 					if c == 0 && tx < tx32 {

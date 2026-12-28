@@ -203,14 +203,7 @@ func (j *job) compressed() bool {
 		return false
 	}
 	j.tx, j.refMode = j.probs.read(&r, h)
-	switch b := &h.bias; {
-	case b[refLast] == b[refGold]:
-		j.fixedRef, j.otherRefs = refAlt, [2]int8{refLast, refGold}
-	case b[refLast] == b[refAlt]:
-		j.fixedRef, j.otherRefs = refGold, [2]int8{refLast, refAlt}
-	default:
-		j.fixedRef, j.otherRefs = refLast, [2]int8{refGold, refAlt}
-	}
+	j.pairRefs()
 	if r.Over() {
 		return false
 	}
@@ -234,6 +227,18 @@ func (j *job) compressed() bool {
 		}
 	}
 	return true
+}
+
+// pairRefs finds out which references can go together.
+func (j *job) pairRefs() {
+	switch b := &j.h.bias; {
+	case b[refLast] == b[refGold]:
+		j.fixedRef, j.otherRefs = refAlt, [2]int8{refLast, refGold}
+	case b[refLast] == b[refAlt]:
+		j.fixedRef, j.otherRefs = refGold, [2]int8{refLast, refAlt}
+	default:
+		j.fixedRef, j.otherRefs = refLast, [2]int8{refGold, refAlt}
+	}
 }
 
 // read reads all symbols of a column of tiles.

@@ -207,7 +207,7 @@ type quantScratch struct {
 // price in bits of one unit of squared error. It leaves the levels in q.out
 // and returns their number, up to the last that is not zero, and the cost
 // relative to dropping them all.
-func (q *quantScratch) quantize(levels func([]int32, []float32, float32), p *prices, co []float32, lg, c, scan int, step, inv float32, hiding bool) (int, float32) {
+func (q *quantScratch) quantize(p *prices, co []float32, lg, c, scan int, step, inv float32, hiding bool) (int, float32) {
 	// The choice between levels takes errors for smaller than they are, so more
 	// of the small levels go. This was found by trial: noise that is coded once
 	// comes back in later pictures.
@@ -218,7 +218,7 @@ func (q *quantScratch) quantize(levels func([]int32, []float32, float32), p *pri
 	order := orders[scan][lg-2]
 	groups := scans[scan][lg-2]
 	near := q.near[:len(order)]
-	levels(near, co[:len(order)], 1/step)
+	fdct.Levels(near, co[:len(order)], 1/step)
 	end := len(order) - 1
 	for end >= 0 && near[order[end]&1023] == 0 {
 		end--

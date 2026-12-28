@@ -100,3 +100,56 @@ func Sine(v *Lanes, lg, n int) {
 	}
 	archsimd.ClearAVXUpperBits()
 }
+
+// Residual subtracts the prediction of a square block of n samples a side from
+// the source and returns the energy of the difference. Each element of res has
+// eight columns. The slices must reach 16 samples past the start of the last
+// row.
+func Residual(res *[4]Lanes, src []uint8, ss int, pred []uint8, ps, n int) int32 {
+	if n < 8 || !hasAVX2 {
+		return residualScalar(res, src, ss, pred, ps, n)
+	}
+	load := func(p []uint8, o int) archsimd.Int16x16 {
+		return archsimd.LoadUint8x16Array((*[16]uint8)(p[o:])).ExtendToUint16().BitsToInt16()
+	}
+	var s archsimd.Int32x8
+	for x := 0; x < n; x += 16 {
+		l, r := &res[x>>3&3], &res[(x>>3+1)&3]
+		for y := range n {
+			d := load(src, y*ss+x).Sub(load(pred, y*ps+x))
+			lo, hi := d.GetLo().ExtendToInt32(), d.GetHi().ExtendToInt32()
+			lo.ConvertToFloat32().StoreArray(&l[y&63])
+			if n == 8 {
+				s = s.Add(lo.Mul(lo))
+				continue
+			}
+			hi.ConvertToFloat32().StoreArray(&r[y&63])
+			s = s.Add(d.DotProductPairs(d))
+		}
+	}
+	sum := total(s)
+	archsimd.ClearAVXUpperBits()
+	return sum
+}
+
+// Levels multiplies magnitudes and rounds. The number of coefficients is a
+// multiple of eight.
+func Levels(out []int32, co []float32, inv float32) {
+	if !hasAVX2 {
+		levelsScalar(out, co, inv)
+		return
+	}
+	k, half := archsimd.BroadcastFloat32x8(inv), archsimd.BroadcastFloat32x8(0.5)
+	out = out[:len(co)]
+	for len(co) >= 8 {
+		archsimd.LoadFloat32x8Array((*[8]float32)(co)).Abs().Mul(k).Add(half).ConvertToInt32().StoreArray((*[8]int32)(out))
+		co, out = co[8:], out[8:]
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
+func total(v archsimd.Int32x8) int32 {
+	var t [8]int32
+	v.StoreArray(&t)
+	return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7]
+}

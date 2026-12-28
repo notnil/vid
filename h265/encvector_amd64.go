@@ -5,7 +5,6 @@ package h265
 import (
 	"simd/archsimd"
 
-	"github.com/notnil/vid/internal/fdct"
 	"github.com/notnil/vid/internal/pel"
 )
 
@@ -14,50 +13,14 @@ func vectorizeEnc(k *encKernels) {
 		return
 	}
 	k.Kernels = pel.New()
-	k.residual = residualVector
-	k.levels = levelsVector
 	k.half = halfVector
 	k.sort = sortVector
-}
-
-func residualVector(res *[4]fdct.Lanes, src []uint8, ss int, pred []uint8, ps, n int) int32 {
-	if n < 8 {
-		return residualScalar(res, src, ss, pred, ps, n)
-	}
-	var s i32
-	for x := 0; x < n; x += 16 {
-		l, r := &res[x>>3&3], &res[(x>>3+1)&3]
-		for y := range n {
-			d := load(src, y*ss+x).Sub(load(pred, y*ps+x))
-			lo, hi := d.GetLo().ExtendToInt32(), d.GetHi().ExtendToInt32()
-			lo.ConvertToFloat32().StoreArray(&l[y&63])
-			if n == 8 {
-				s = s.Add(lo.Mul(lo))
-				continue
-			}
-			hi.ConvertToFloat32().StoreArray(&r[y&63])
-			s = s.Add(d.DotProductPairs(d))
-		}
-	}
-	sum := total(s)
-	archsimd.ClearAVXUpperBits()
-	return sum
 }
 
 func total(v i32) int32 {
 	var t [8]int32
 	v.StoreArray(&t)
 	return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7]
-}
-
-func levelsVector(out []int32, co []float32, inv float32) {
-	k, half := archsimd.BroadcastFloat32x8(inv), archsimd.BroadcastFloat32x8(0.5)
-	out = out[:len(co)]
-	for len(co) >= 8 {
-		archsimd.LoadFloat32x8Array((*[8]float32)(co)).Abs().Mul(k).Add(half).ConvertToInt32().StoreArray((*[8]int32)(out))
-		co, out = co[8:], out[8:]
-	}
-	archsimd.ClearAVXUpperBits()
 }
 
 func halfVector(right, below, both, p []uint8, o, stride, n int) {

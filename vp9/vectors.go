@@ -30,20 +30,7 @@ func (t *tile) readMotion() {
 	}
 	b.filter = h.filter
 	if h.filter == switchable {
-		l, a := uint8(noFilter), uint8(noFilter)
-		if t.left != nil {
-			l = t.left.filter
-		}
-		if t.above != nil {
-			a = t.above.filter
-		}
-		ctx := noFilter
-		switch {
-		case l == a || a == noFilter:
-			ctx = int(l)
-		case l == noFilter:
-			ctx = int(a)
-		}
+		ctx := t.filterContext()
 		f := readTree(&t.r, filterTree, j.probs.filters[ctx][:])
 		t.n.filters[ctx][f]++
 		b.filter = uint8(f)
@@ -100,6 +87,23 @@ func (t *tile) readMotion() {
 		}
 	}
 	b.mv = b.mvs[3]
+}
+
+func (t *tile) filterContext() int {
+	l, a := uint8(noFilter), uint8(noFilter)
+	if t.left != nil {
+		l = t.left.filter
+	}
+	if t.above != nil {
+		a = t.above.filter
+	}
+	switch {
+	case l == a || a == noFilter:
+		return int(l)
+	case l == noFilter:
+		return int(a)
+	}
+	return noFilter
 }
 
 func (t *tile) fail() {

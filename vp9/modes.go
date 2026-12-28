@@ -159,11 +159,10 @@ func (t *tile) partition(y, x, level int) {
 	}
 }
 
-// block reads the modes and coefficients of a block.
-func (t *tile) block(y, x int, size uint8) {
+// place makes b the current block.
+func (t *tile) place(b *block, y, x int, size uint8) {
 	j := t.job
 	at := y*j.cols + x
-	b := &j.blocks[at]
 	b.size, b.y, b.x = size, uint16(y), uint16(x)
 	bw, bh := int(unitsWide[size]), int(unitsHigh[size])
 	t.b = b
@@ -178,7 +177,14 @@ func (t *tile) block(y, x int, size uint8) {
 	}
 	t.top, t.bottom = -64*y, 64*(j.rows-bh-y)
 	t.start, t.end = -64*x, 64*(j.cols-bw-x)
+}
 
+// block reads the modes and coefficients of a block.
+func (t *tile) block(y, x int, size uint8) {
+	j := t.job
+	at := y*j.cols + x
+	b := &j.blocks[at]
+	t.place(b, y, x, size)
 	b.guessed, b.filter = false, noFilter
 	b.motion = motion{ref: [2]int8{refIntra, refNone}}
 	if !t.broken && t.r.Over() {
@@ -248,24 +254,8 @@ func (t *tile) keyModes() {
 	}
 	b.skip = t.readSkip()
 	b.tx = t.readTx(true)
-	above := func(i int) uint8 {
-		if t.above == nil || t.above.inter() {
-			return dcPred
-		}
-		if t.above.size < block8x8 {
-			return t.above.modes[i+2]
-		}
-		return t.above.mode
-	}
-	left := func(i int) uint8 {
-		if t.left == nil || t.left.inter() {
-			return dcPred
-		}
-		if t.left.size < block8x8 {
-			return t.left.modes[i+1]
-		}
-		return t.left.mode
-	}
+	above := func(i int) uint8 { return modeOf(t.above, i+2) }
+	left := func(i int) uint8 { return modeOf(t.left, i+1) }
 	read := func(a, l uint8) uint8 { return uint8(readTree(&t.r, modeTree, keyModes[a][l][:])) }
 	if b.size >= block8x8 {
 		b.mode = read(above(0), left(0))
@@ -290,6 +280,18 @@ func (t *tile) keyModes() {
 		b.mode = m[3]
 	}
 	b.uv = uint8(readTree(&t.r, modeTree, keyChromaModes[b.mode][:]))
+}
+
+// modeOf returns the mode of a neighbor, of 4x4 samples of it if that is how
+// it is divided.
+func modeOf(b *block, i int) uint8 {
+	switch {
+	case b == nil || b.inter():
+		return dcPred
+	case b.size < block8x8:
+		return b.modes[i]
+	}
+	return b.mode
 }
 
 // interModes reads the modes of a block in a picture with references.
@@ -347,29 +349,14 @@ func (t *tile) readSegment() {
 	if !s.on {
 		return
 	}
-	guess := uint8(0)
-	if j.lastSegs != nil {
-		guess = math.MaxUint8
-		for v := range t.h {
-			for _, s := range j.lastSegs.of[(t.y+v)*j.cols+t.x:][:t.w] {
-				guess = min(guess, s)
-			}
-		}
-	}
+	guess := t.guessSegment()
 	if !s.update {
 		t.copySegments()
 		b.seg = guess
 		return
 	}
 	if s.temporal {
-		ctx := 0
-		if t.above != nil && t.above.guessed {
-			ctx++
-		}
-		if t.left != nil && t.left.guessed {
-			ctx++
-		}
-		b.guessed = t.r.Bit(s.pred[ctx])
+		b.guessed = t.r.Bit(s.pred[t.guessContext()])
 	}
 	if b.guessed {
 		b.seg = guess
@@ -377,6 +364,25 @@ func (t *tile) readSegment() {
 		b.seg = uint8(readTree(&t.r, segmentTree, s.tree[:]))
 	}
 	t.setSegment(b.seg)
+}
+
+// guessSegment returns the segment that the last picture suggests.
+func (t *tile) guessSegment() uint8 {
+	j := t.job
+	if j.lastSegs == nil {
+		return 0
+	}
+	guess := uint8(math.MaxUint8)
+	for v := range t.h {
+		for _, s := range j.lastSegs.of[(t.y+v)*j.cols+t.x:][:t.w] {
+			guess = min(guess, s)
+		}
+	}
+	return guess
+}
+
+func (t *tile) guessContext() int {
+	return b2i(t.above != nil && t.above.guessed) + b2i(t.left != nil && t.left.guessed)
 }
 
 func (t *tile) setSegment(seg uint8) {
@@ -409,16 +415,14 @@ func (t *tile) readSkip() bool {
 	if j.h.seg.has(t.b.seg, segSkip) {
 		return true
 	}
-	ctx := 0
-	if t.above != nil && t.above.skip {
-		ctx++
-	}
-	if t.left != nil && t.left.skip {
-		ctx++
-	}
+	ctx := t.skipContext()
 	skip := t.r.Bit(j.probs.skip[ctx])
 	t.n.skip[ctx][b2i(skip)]++
 	return skip
+}
+
+func (t *tile) skipContext() int {
+	return b2i(t.above != nil && t.above.skip) + b2i(t.left != nil && t.left.skip)
 }
 
 func (t *tile) readTx(choice bool) uint8 {
@@ -427,20 +431,7 @@ func (t *tile) readTx(choice bool) uint8 {
 	if !choice || j.tx != txSelect || t.b.size < block8x8 {
 		return min(most, uint8(min(j.tx, tx32)))
 	}
-	a, l := most, most
-	if t.above != nil && !t.above.skip {
-		a = t.above.tx
-	}
-	if t.left != nil && !t.left.skip {
-		l = t.left.tx
-	}
-	if t.left == nil {
-		l = a
-	}
-	if t.above == nil {
-		a = l
-	}
-	ctx := b2i(a+l > most)
+	ctx := t.txContext(most)
 	var p []uint8
 	var n []uint32
 	switch most {
@@ -457,6 +448,23 @@ func (t *tile) readTx(choice bool) uint8 {
 	}
 	n[tx]++
 	return uint8(tx)
+}
+
+func (t *tile) txContext(most uint8) int {
+	a, l := most, most
+	if t.above != nil && !t.above.skip {
+		a = t.above.tx
+	}
+	if t.left != nil && !t.left.skip {
+		l = t.left.tx
+	}
+	if t.left == nil {
+		l = a
+	}
+	if t.above == nil {
+		a = l
+	}
+	return b2i(a+l > most)
 }
 
 func (t *tile) interContext() int {

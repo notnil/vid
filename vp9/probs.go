@@ -164,6 +164,11 @@ func updateProb(r *arith.Reader, p *uint8) {
 			v = v<<1 - 129 + r.Uint(1)
 		}
 	}
+	*p = changed(*p, v)
+}
+
+// changed returns what becomes of a probability with a change of index v.
+func changed(p uint8, v int) uint8 {
 	v = int(updateMap[min(v, len(updateMap)-1)])
 	center := func(v, m int) int {
 		switch {
@@ -174,10 +179,10 @@ func updateProb(r *arith.Reader, p *uint8) {
 		}
 		return m + v>>1
 	}
-	if m := int(*p) - 1; 2*m <= 255 {
-		*p = uint8(1 + center(v, m))
+	if m := int(p) - 1; 2*m <= 255 {
+		return uint8(1 + center(v, m))
 	} else {
-		*p = uint8(255 - center(v, 254-m))
+		return uint8(255 - center(v, 254-m))
 	}
 }
 

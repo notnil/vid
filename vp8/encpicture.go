@@ -436,36 +436,36 @@ func (e *Encoder) write() []byte {
 		probs[i] = best(m[i])
 	}
 	w := &e.first
-	w.reset()
+	w.Reset()
 	if h.key {
-		w.uint(0, 2)
+		w.Uint(0, 2)
 	}
 	s := &h.seg
-	if w.flag(s.on) {
-		w.flag(true)
-		w.flag(true)
-		w.flag(!s.relative)
+	if w.Flag(s.on) {
+		w.Flag(true)
+		w.Flag(true)
+		w.Flag(!s.relative)
 		for _, q := range s.quant {
-			w.signed(q, 7)
+			w.Signed(q, 7)
 		}
 		for _, l := range s.filter {
-			w.signed(l, 6)
+			w.Signed(l, 6)
 		}
 		for i := range s.probs {
 			s.probs[i] = probs[pSegment+i]
-			w.flag(true)
-			w.uint(int(s.probs[i]), 8)
+			w.Flag(true)
+			w.Uint(int(s.probs[i]), 8)
 		}
 	}
-	w.flag(h.simple)
-	w.uint(h.level, 6)
-	w.uint(h.sharpness, 3)
-	if w.flag(h.useDelta) && w.flag(h.key) {
+	w.Flag(h.simple)
+	w.Uint(h.level, 6)
+	w.Uint(h.sharpness, 3)
+	if w.Flag(h.useDelta) && w.Flag(h.key) {
 		for _, t := range [2]*[4]int{&h.refDelta, &h.modeDelta} {
 			for _, v := range t {
-				w.flag(true)
-				w.uint(max(v, -v), 6)
-				w.flag(v < 0)
+				w.Flag(true)
+				w.Uint(max(v, -v), 6)
+				w.Flag(v < 0)
 			}
 		}
 	}
@@ -473,53 +473,53 @@ func (e *Encoder) write() []byte {
 	for 1<<log < parts {
 		log++
 	}
-	w.uint(log, 2)
-	w.uint(p.quants[0], 7)
-	w.uint(0, 5) // no differences between kinds of coefficients
+	w.Uint(log, 2)
+	w.Uint(p.quants[0], 7)
+	w.Uint(0, 5) // no differences between kinds of coefficients
 	if !h.key {
-		w.flag(h.refresh[refGolden])
-		w.flag(h.refresh[refAlt])
+		w.Flag(h.refresh[refGolden])
+		w.Flag(h.refresh[refAlt])
 		if !h.refresh[refGolden] {
-			w.uint([4]int{refLast: 1, refAlt: 2}[h.copies[refGolden]], 2)
+			w.Uint([4]int{refLast: 1, refAlt: 2}[h.copies[refGolden]], 2)
 		}
 		if !h.refresh[refAlt] {
-			w.uint([4]int{refLast: 1, refGolden: 2}[h.copies[refAlt]], 2)
+			w.Uint([4]int{refLast: 1, refGolden: 2}[h.copies[refAlt]], 2)
 		}
-		w.flag(h.flip[refGolden])
-		w.flag(h.flip[refAlt])
+		w.Flag(h.flip[refGolden])
+		w.Flag(h.flip[refAlt])
 	}
-	w.flag(true) // later frames start from the probabilities of this one
+	w.Flag(true) // later frames start from the probabilities of this one
 	if !h.key {
-		w.flag(h.refresh[refLast])
+		w.Flag(h.refresh[refLast])
 	}
 	for a := range old {
 		for b := range old[a] {
 			for c := range old[a][b] {
 				for d, was := range old[a][b][c] {
-					if now := h.probs.tokens[a][b][c][d]; w.bit(now != was, updateProbs[a][b][c][d]) {
-						w.uint(int(now), 8)
+					if now := h.probs.tokens[a][b][c][d]; w.Bit(now != was, updateProbs[a][b][c][d]) {
+						w.Uint(int(now), 8)
 					}
 				}
 			}
 		}
 	}
 	h.skipProb = probs[pSkip]
-	w.flag(true)
-	w.uint(int(h.skipProb), 8)
+	w.Flag(true)
+	w.Uint(int(h.skipProb), 8)
 	if !h.key {
 		h.interProb, h.otherProb, h.altProb = probs[pInter], probs[pOther], probs[pAlt]
-		w.uint(int(h.interProb), 8)
-		w.uint(int(h.otherProb), 8)
-		w.uint(int(h.altProb), 8)
+		w.Uint(int(h.interProb), 8)
+		w.Uint(int(h.otherProb), 8)
+		w.Uint(int(h.altProb), 8)
 		update := func(p []uint8, at int) {
 			gain := -8 * 256 * len(p)
 			for i, was := range p {
 				gain += saves(m[at+i], was, probs[at+i])
 			}
-			if w.flag(gain > 0) {
+			if w.Flag(gain > 0) {
 				for i := range p {
 					p[i] = probs[at+i]
-					w.uint(int(p[i]), 8)
+					w.Uint(int(p[i]), 8)
 				}
 			}
 			copy(probs[at:], p)
@@ -531,8 +531,8 @@ func (e *Encoder) write() []byte {
 				at := pVector + i*mvProbs + j
 				was, u := h.probs.vectors[i][j], updateVectors[i][j]
 				now := uint8(max(probs[at]&^1, 1))
-				if w.bit(saves(m[at], was, now) > 7*256+cost1(u)-cost0(u), u) {
-					w.uint(int(now>>1), 7)
+				if w.Bit(saves(m[at], was, now) > 7*256+cost1(u)-cost0(u), u) {
+					w.Uint(int(now>>1), 7)
 					h.probs.vectors[i][j] = now
 				}
 				probs[at] = h.probs.vectors[i][j]
@@ -540,7 +540,7 @@ func (e *Encoder) write() []byte {
 		}
 	}
 	first.write(w, probs)
-	head := w.finish()
+	head := w.Finish()
 	if len(head) > maxFirst {
 		return nil
 	}
@@ -554,16 +554,16 @@ func (e *Encoder) write() []byte {
 				return
 			}
 			w := &e.parts[i]
-			w.reset()
+			w.Reset()
 			for y := i; y < p.mbh; y += parts {
 				p.rows[y].tokens.write(w, flat)
 			}
-			w.finish()
+			w.Finish()
 		}
 	})
 	size := 10 + len(head) + 3*parts
 	for i := range parts {
-		size += len(e.parts[i].buf)
+		size += len(e.parts[i].Buf)
 	}
 	tag := uint32(len(head))<<5 | uint32(b2u(h.show))<<4 | uint32(b2u(!h.key))
 	out := append(make([]byte, 0, size), byte(tag), byte(tag>>8), byte(tag>>16))
@@ -572,11 +572,11 @@ func (e *Encoder) write() []byte {
 	}
 	out = append(out, head...)
 	for i := range parts - 1 {
-		n := len(e.parts[i].buf)
+		n := len(e.parts[i].Buf)
 		out = append(out, byte(n), byte(n>>8), byte(n>>16))
 	}
 	for i := range parts {
-		out = append(out, e.parts[i].buf...)
+		out = append(out, e.parts[i].Buf...)
 	}
 	return out
 }

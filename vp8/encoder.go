@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/internal/arith"
 	"github.com/notnil/vid/internal/look"
 	"github.com/notnil/vid/internal/mem"
 	"github.com/notnil/vid/internal/par"
@@ -89,8 +90,8 @@ type Encoder struct {
 	last    header // of the last inter frame, for what it says about the next
 
 	modes     tape
-	first     boolWriter
-	parts     [8]boolWriter
+	first     arith.Writer
+	parts     [8]arith.Writer
 	seen      counts
 	flat      []uint8 // the probabilities of all coefficients
 	gates     []par.Gate

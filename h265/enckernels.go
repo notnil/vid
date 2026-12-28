@@ -1,20 +1,12 @@
 package h265
 
 import (
-	"github.com/notnil/vid/internal/fdct"
 	"github.com/notnil/vid/internal/pel"
 )
 
 // encKernels are the inner loops of the encoder.
 type encKernels struct {
 	pel.Kernels
-
-	// residual subtracts the prediction of a square block from the source and
-	// returns the energy of the difference. res has eight columns each.
-	residual func(res *[4]fdct.Lanes, src []uint8, ss int, pred []uint8, ps, n int) int32
-	// levels multiplies magnitudes and rounds. The number of coefficients is a
-	// multiple of eight.
-	levels func(out []int32, co []float32, inv float32)
 
 	// half filters n samples of a row at o of p for the planes of half
 	// positions: right, below, and both.
@@ -34,26 +26,7 @@ func newEncKernels() encKernels {
 
 func scalarEncKernels() encKernels {
 	return encKernels{
-		Kernels: pel.Scalar(), residual: residualScalar, levels: levelsScalar,
-		half: halfScalar, sort: sortScalar,
-	}
-}
-
-func residualScalar(res *[4]fdct.Lanes, src []uint8, ss int, pred []uint8, ps, n int) (sum int32) {
-	for y := range n {
-		a, b := src[y*ss:][:n], pred[y*ps:][:n]
-		for x, v := range a {
-			d := int32(v) - int32(b[x])
-			res[x>>3&3][y&63][x&7] = float32(d)
-			sum += d * d
-		}
-	}
-	return sum
-}
-
-func levelsScalar(out []int32, co []float32, inv float32) {
-	for i, x := range co {
-		out[i] = int32(float32(max(x, -x)*inv) + 0.5)
+		Kernels: pel.Scalar(), half: halfScalar, sort: sortScalar,
 	}
 }
 
