@@ -3,6 +3,8 @@ package vp8
 import (
 	"math"
 	"slices"
+
+	"github.com/notnil/vid/internal/arith"
 )
 
 const edgeStride = 32 + 5
@@ -17,8 +19,8 @@ type worker struct {
 	segs     *segmentMap
 	own      bool // the map of segments belongs to this picture
 	mbw, mbh int
-	first    boolReader
-	parts    [8]boolReader
+	first    arith.Reader
+	parts    [8]arith.Reader
 	count    int
 
 	// Macroblocks of the row above and of this one, after one outside.
@@ -112,9 +114,9 @@ func (w *worker) decode() {
 			p.Advance(16*y + 8)
 		}
 	}
-	over := w.first.over()
+	over := w.first.Over()
 	for i := range w.count {
-		over = over || w.parts[i].over()
+		over = over || w.parts[i].Over()
 	}
 	if over {
 		p.damaged.Store(true)

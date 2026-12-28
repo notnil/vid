@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/internal/arith"
 )
 
 func broken(format string, args ...any) error {
@@ -109,52 +110,52 @@ func parseInfo(b []byte) (f info, err error) {
 
 // parse reads the header of a frame and finds its partitions. b is what
 // follows the start. It returns the probabilities for the next frame.
-func (h *header) parse(f *info, b []byte, first *boolReader, parts *[8]boolReader) (count int, next *probs, damaged bool, err error) {
+func (h *header) parse(f *info, b []byte, first *arith.Reader, parts *[8]arith.Reader) (count int, next *probs, damaged bool, err error) {
 	h.key, h.show = f.key, f.show
 	h.bilinear, h.whole = f.version > 0, f.version == 3
 	n := min(f.first, len(b))
 	damaged = n < f.first
-	first.init(b[:n])
+	first.Init(b[:n])
 	b = b[n:]
 	r := first
 	if h.key {
-		r.flag() // color space
-		r.flag() // whether samples can be out of range
+		r.Flag() // color space
+		r.Flag() // whether samples can be out of range
 		h.seg = segments{relative: true}
 		h.refDelta, h.modeDelta, h.flip = [4]int{}, [4]int{}, [4]bool{}
 		h.probs = probs{tokens: defaultProbs, vectors: defaultVectors, y: defaultYModes, uv: defaultUVModes}
 	}
 	s := &h.seg
 	s.update = false
-	if s.on = r.flag(); s.on {
-		s.update = r.flag()
-		if r.flag() {
-			s.relative = !r.flag()
+	if s.on = r.Flag(); s.on {
+		s.update = r.Flag()
+		if r.Flag() {
+			s.relative = !r.Flag()
 			for i := range s.quant {
-				s.quant[i] = r.signed(7)
+				s.quant[i] = r.Signed(7)
 			}
 			for i := range s.filter {
-				s.filter[i] = r.signed(6)
+				s.filter[i] = r.Signed(6)
 			}
 		}
 		if s.update {
 			for i := range s.probs {
 				s.probs[i] = 255
-				if r.flag() {
-					s.probs[i] = uint8(r.uint(8))
+				if r.Flag() {
+					s.probs[i] = uint8(r.Uint(8))
 				}
 			}
 		}
 	}
-	h.simple = r.flag()
-	h.level = r.uint(6)
-	h.sharpness = r.uint(3)
-	if h.useDelta = r.flag(); h.useDelta && r.flag() {
+	h.simple = r.Flag()
+	h.level = r.Uint(6)
+	h.sharpness = r.Uint(3)
+	if h.useDelta = r.Flag(); h.useDelta && r.Flag() {
 		for _, t := range [2]*[4]int{&h.refDelta, &h.modeDelta} {
 			for i := range t {
-				if r.flag() {
-					t[i] = r.uint(6)
-					if r.flag() {
+				if r.Flag() {
+					t[i] = r.Uint(6)
+					if r.Flag() {
 						t[i] = -t[i]
 					}
 				}
@@ -163,7 +164,7 @@ func (h *header) parse(f *info, b []byte, first *boolReader, parts *[8]boolReade
 	}
 	h.filterParams()
 
-	count = 1 << r.uint(2)
+	count = 1 << r.Uint(2)
 	sizes := 3 * (count - 1)
 	if len(b) < sizes {
 		return 0, nil, true, broken("partitions are missing")
@@ -176,12 +177,12 @@ func (h *header) parse(f *info, b []byte, first *boolReader, parts *[8]boolReade
 				n, damaged = len(data), true
 			}
 		}
-		parts[i].init(data[:n])
+		parts[i].Init(data[:n])
 		data = data[n:]
 	}
 
-	base := r.uint(7)
-	y1dc, y2dc, y2ac, uvdc, uvac := r.signed(4), r.signed(4), r.signed(4), r.signed(4), r.signed(4)
+	base := r.Uint(7)
+	y1dc, y2dc, y2ac, uvdc, uvac := r.Signed(4), r.Signed(4), r.Signed(4), r.Signed(4), r.Signed(4)
 	for i := range h.quants {
 		q := base
 		if s.on {
@@ -195,59 +196,59 @@ func (h *header) parse(f *info, b []byte, first *boolReader, parts *[8]boolReade
 
 	h.refresh, h.copies = [4]bool{refLast: true, refGolden: true, refAlt: true}, [4]int{}
 	if !h.key {
-		h.refresh[refGolden], h.refresh[refAlt] = r.flag(), r.flag()
+		h.refresh[refGolden], h.refresh[refAlt] = r.Flag(), r.Flag()
 		if !h.refresh[refGolden] {
-			h.copies[refGolden] = [4]int{0, refLast, refAlt, 0}[r.uint(2)]
+			h.copies[refGolden] = [4]int{0, refLast, refAlt, 0}[r.Uint(2)]
 		}
 		if !h.refresh[refAlt] {
-			h.copies[refAlt] = [4]int{0, refLast, refGolden, 0}[r.uint(2)]
+			h.copies[refAlt] = [4]int{0, refLast, refGolden, 0}[r.Uint(2)]
 		}
-		h.flip[refGolden], h.flip[refAlt] = r.flag(), r.flag()
+		h.flip[refGolden], h.flip[refAlt] = r.Flag(), r.Flag()
 	}
-	if !r.flag() {
+	if !r.Flag() {
 		// The changes that follow are for this frame alone.
 		p := h.probs
 		next = &p
 	}
 	if !h.key {
-		h.refresh[refLast] = r.flag()
+		h.refresh[refLast] = r.Flag()
 	}
 	for i := range h.probs.tokens {
 		for j := range h.probs.tokens[i] {
 			for k := range h.probs.tokens[i][j] {
 				for l := range h.probs.tokens[i][j][k] {
-					if r.bit(updateProbs[i][j][k][l]) {
-						h.probs.tokens[i][j][k][l] = uint8(r.uint(8))
+					if r.Bit(updateProbs[i][j][k][l]) {
+						h.probs.tokens[i][j][k][l] = uint8(r.Uint(8))
 					}
 				}
 			}
 		}
 	}
 	h.skipProb = 0
-	if h.useSkip = r.flag(); h.useSkip {
-		h.skipProb = uint8(r.uint(8))
+	if h.useSkip = r.Flag(); h.useSkip {
+		h.skipProb = uint8(r.Uint(8))
 	}
 	if !h.key {
-		h.interProb, h.otherProb, h.altProb = uint8(r.uint(8)), uint8(r.uint(8)), uint8(r.uint(8))
-		if r.flag() {
+		h.interProb, h.otherProb, h.altProb = uint8(r.Uint(8)), uint8(r.Uint(8)), uint8(r.Uint(8))
+		if r.Flag() {
 			for i := range h.probs.y {
-				h.probs.y[i] = uint8(r.uint(8))
+				h.probs.y[i] = uint8(r.Uint(8))
 			}
 		}
-		if r.flag() {
+		if r.Flag() {
 			for i := range h.probs.uv {
-				h.probs.uv[i] = uint8(r.uint(8))
+				h.probs.uv[i] = uint8(r.Uint(8))
 			}
 		}
 		for i := range h.probs.vectors {
 			for j := range h.probs.vectors[i] {
-				if r.bit(updateVectors[i][j]) {
-					h.probs.vectors[i][j] = uint8(max(r.uint(7)<<1, 1))
+				if r.Bit(updateVectors[i][j]) {
+					h.probs.vectors[i][j] = uint8(max(r.Uint(7)<<1, 1))
 				}
 			}
 		}
 	}
-	if r.over() {
+	if r.Over() {
 		return 0, nil, true, broken("header is cut off")
 	}
 	return count, next, damaged, nil

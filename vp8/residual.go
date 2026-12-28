@@ -3,6 +3,8 @@ package vp8
 import (
 	"encoding/binary"
 	"math/bits"
+
+	"github.com/notnil/vid/internal/arith"
 )
 
 // A macroblock's 24 blocks of coefficients are kept in strips of four blocks,
@@ -25,14 +27,14 @@ const (
 
 // residuals reads the coefficients of a macroblock and dequantizes them. It
 // notes in nz which blocks have any.
-func (w *worker) residuals(r *boolReader, x int, mb *macroblock) {
+func (w *worker) residuals(r *arith.Reader, x int, mb *macroblock) {
 	c, q, probs := &w.coeffs, &w.h.quants[mb.seg], &w.h.probs.tokens
 	top, left := &w.topNZ[x], &w.leftNZ
 	first, plane := 0, planeY
 	mb.nz = 0
 	if mb.y != predB && !mb.split {
 		var dc [stripLen]int16
-		n := r.coeffs(&probs[planeY2], int(top[8]+left[8]), &q.y2, 0, dc[:])
+		n := coeffs(r, &probs[planeY2], int(top[8]+left[8]), &q.y2, 0, dc[:])
 		nz := uint8(0)
 		if n > 0 {
 			nz = 1
@@ -45,7 +47,7 @@ func (w *worker) residuals(r *boolReader, x int, mb *macroblock) {
 	for j := range 4 {
 		l := left[j]
 		for i := range 4 {
-			n := r.coeffs(&probs[plane], int(top[i]+l), &q.y1, first, c[j*stripLen+4*i:])
+			n := coeffs(r, &probs[plane], int(top[i]+l), &q.y1, first, c[j*stripLen+4*i:])
 			l = 0
 			if n > first {
 				l = 1
@@ -60,7 +62,7 @@ func (w *worker) residuals(r *boolReader, x int, mb *macroblock) {
 		for j := range 2 {
 			l := le[j]
 			for i := range 2 {
-				n := r.coeffs(&probs[planeUV], int(t[i]+l), &q.uv, 0, c[(4+j)*stripLen+8*ch+4*i:])
+				n := coeffs(r, &probs[planeUV], int(t[i]+l), &q.uv, 0, c[(4+j)*stripLen+8*ch+4*i:])
 				l = 0
 				if n > 0 {
 					l = 1
@@ -84,12 +86,12 @@ var catProbs = [4][]uint8{
 
 // coeffs reads one block starting at coefficient n and returns the position
 // after its last one, or the starting n if there is none.
-func (b *boolReader) coeffs(probs *[nBand][nContext][nProb]uint8, ctx int, q *[2]int32, n int, out []int16) int {
+func coeffs(b *arith.Reader, probs *[nBand][nContext][nProb]uint8, ctx int, q *[2]int32, n int, out []int16) int {
 	c := (*[52]int16)(out)
 	p := &probs[bands[n]&7][ctx]
 	// The state lives in local variables, which stay in registers.
-	val, rng, cnt, pos := b.value, b.rng, b.count, b.p
-	src := b.src
+	val, rng, cnt, pos := b.Value, b.Range, b.Count, b.Pos
+	src := b.Src
 	last := n
 	scale := q[min(n, 1)]
 	for n < 16 {
@@ -102,26 +104,26 @@ func (b *boolReader) coeffs(probs *[nBand][nContext][nProb]uint8, ctx int, q *[2
 				pos += k
 				cnt += 8 * k
 			} else {
-				b.value, b.count, b.p = val, cnt, pos
-				b.fill()
-				val, cnt, pos = b.value, b.count, b.p
+				b.Value, b.Count, b.Pos = val, cnt, pos
+				b.Fill()
+				val, cnt, pos = b.Value, b.Count, b.Pos
 			}
 		}
 		// Each decision below is step written out, so that there is a single
 		// branch for the compiler to emit.
 		split := 1 + (rng-1)*uint32(p[0])>>8
 		if val < uint64(split)<<56 {
-			val, rng, cnt = normalize(val, split, cnt)
+			val, rng, cnt = arith.Normalize(val, split, cnt)
 			break
 		}
-		val, rng, cnt = normalize(val-uint64(split)<<56, rng-split, cnt)
+		val, rng, cnt = arith.Normalize(val-uint64(split)<<56, rng-split, cnt)
 		for {
 			split = 1 + (rng-1)*uint32(p[1])>>8
 			if val >= uint64(split)<<56 {
-				val, rng, cnt = normalize(val-uint64(split)<<56, rng-split, cnt)
+				val, rng, cnt = arith.Normalize(val-uint64(split)<<56, rng-split, cnt)
 				break
 			}
-			val, rng, cnt = normalize(val, split, cnt)
+			val, rng, cnt = arith.Normalize(val, split, cnt)
 			n++
 			scale = q[1]
 			if n == 16 {
@@ -130,43 +132,43 @@ func (b *boolReader) coeffs(probs *[nBand][nContext][nProb]uint8, ctx int, q *[2
 			}
 			p = &probs[bands[n]&7][0]
 			if cnt < 50 {
-				b.value, b.count, b.p = val, cnt, pos
-				b.fill()
-				val, cnt, pos = b.value, b.count, b.p
+				b.Value, b.Count, b.Pos = val, cnt, pos
+				b.Fill()
+				val, cnt, pos = b.Value, b.Count, b.Pos
 			}
 		}
 		next := &probs[bands[n+1]&7]
 		v := int32(1)
 		split = 1 + (rng-1)*uint32(p[2])>>8
 		if val < uint64(split)<<56 {
-			val, rng, cnt = normalize(val, split, cnt)
+			val, rng, cnt = arith.Normalize(val, split, cnt)
 			p = &next[1]
 		} else {
-			val, rng, cnt = normalize(val-uint64(split)<<56, rng-split, cnt)
+			val, rng, cnt = arith.Normalize(val-uint64(split)<<56, rng-split, cnt)
 			split = 1 + (rng-1)*uint32(p[3])>>8
 			if val < uint64(split)<<56 {
-				val, rng, cnt = normalize(val, split, cnt)
+				val, rng, cnt = arith.Normalize(val, split, cnt)
 				split = 1 + (rng-1)*uint32(p[4])>>8
 				if val < uint64(split)<<56 {
-					val, rng, cnt = normalize(val, split, cnt)
+					val, rng, cnt = arith.Normalize(val, split, cnt)
 					v = 2
 				} else {
-					val, rng, cnt = normalize(val-uint64(split)<<56, rng-split, cnt)
+					val, rng, cnt = arith.Normalize(val-uint64(split)<<56, rng-split, cnt)
 					split = 1 + (rng-1)*uint32(p[5])>>8
 					if val < uint64(split)<<56 {
-						val, rng, cnt = normalize(val, split, cnt)
+						val, rng, cnt = arith.Normalize(val, split, cnt)
 						v = 3
 					} else {
-						val, rng, cnt = normalize(val-uint64(split)<<56, rng-split, cnt)
+						val, rng, cnt = arith.Normalize(val-uint64(split)<<56, rng-split, cnt)
 						v = 4
 					}
 				}
 			} else {
-				val, rng, cnt = normalize(val-uint64(split)<<56, rng-split, cnt)
-				b.value, b.rng, b.count, b.p = val, rng, cnt, pos
-				v = b.large(p)
-				b.fill()
-				val, rng, cnt, pos = b.value, b.rng, b.count, b.p
+				val, rng, cnt = arith.Normalize(val-uint64(split)<<56, rng-split, cnt)
+				b.Value, b.Range, b.Count, b.Pos = val, rng, cnt, pos
+				v = large(b, p)
+				b.Fill()
+				val, rng, cnt, pos = b.Value, b.Range, b.Count, b.Pos
 			}
 			p = &next[2]
 		}
@@ -175,7 +177,7 @@ func (b *boolReader) coeffs(probs *[nBand][nContext][nProb]uint8, ctx int, q *[2
 		big := uint64(split) << 56
 		_, borrow := bits.Sub64(val, big, 0)
 		neg := borrow - 1 // all ones if the bit is set
-		val, rng, cnt = normalize(val-big&neg, split+(rng-2*split)&uint32(neg), cnt)
+		val, rng, cnt = arith.Normalize(val-big&neg, split+(rng-2*split)&uint32(neg), cnt)
 		v = v ^ int32(neg) - int32(neg)
 		c[scan[n&15]] = int16(v * scale)
 		scale = q[1]
@@ -183,41 +185,41 @@ func (b *boolReader) coeffs(probs *[nBand][nContext][nProb]uint8, ctx int, q *[2
 		last = n
 	}
 done:
-	b.p, b.value, b.rng, b.count = pos, val, rng, cnt
+	b.Pos, b.Value, b.Range, b.Count = pos, val, rng, cnt
 	return last
 }
 
 // large reads the rest of a coefficient of 5 or more.
-func (b *boolReader) large(p *[nProb]uint8) (v int32) {
-	if !b.bit(p[6]) {
-		if !b.bit(p[7]) {
+func large(b *arith.Reader, p *[nProb]uint8) (v int32) {
+	if !b.Bit(p[6]) {
+		if !b.Bit(p[7]) {
 			v = 5
-			if b.bit(159) {
+			if b.Bit(159) {
 				v = 6
 			}
 			return v
 		}
 		v = 7
-		if b.bit(165) {
+		if b.Bit(165) {
 			v += 2
 		}
-		if b.bit(145) {
+		if b.Bit(145) {
 			v++
 		}
 		return v
 	}
 	cat := 0
-	if b.bit(p[8]) {
+	if b.Bit(p[8]) {
 		cat = 2
-		if b.bit(p[10]) {
+		if b.Bit(p[10]) {
 			cat = 3
 		}
-	} else if b.bit(p[9]) {
+	} else if b.Bit(p[9]) {
 		cat = 1
 	}
 	for _, pr := range catProbs[cat] {
 		v <<= 1
-		if b.bit(pr) {
+		if b.Bit(pr) {
 			v |= 1
 		}
 	}

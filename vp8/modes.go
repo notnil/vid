@@ -1,5 +1,7 @@
 package vp8
 
+import "github.com/notnil/vid/internal/arith"
+
 // Prediction modes. Macroblocks have one of the first four for luma, or predB.
 const (
 	predDC = iota
@@ -47,11 +49,11 @@ func (w *worker) parseModes(x, y int, mb *macroblock) {
 		at := y*w.mbw + x
 		if h.seg.update {
 			seg := uint8(0)
-			if !r.bit(h.seg.probs[0]) {
-				if r.bit(h.seg.probs[1]) {
+			if !r.Bit(h.seg.probs[0]) {
+				if r.Bit(h.seg.probs[1]) {
 					seg = 1
 				}
-			} else if seg = 2; r.bit(h.seg.probs[2]) {
+			} else if seg = 2; r.Bit(h.seg.probs[2]) {
 				seg = 3
 			}
 			w.segs.of[at] = seg
@@ -60,7 +62,7 @@ func (w *worker) parseModes(x, y int, mb *macroblock) {
 	} else {
 		mb.seg = 0
 	}
-	mb.skip = h.useSkip && r.bit(h.skipProb)
+	mb.skip = h.useSkip && r.Bit(h.skipProb)
 	mb.y, mb.split, mb.ref, mb.mv = predDC, false, refIntra, mv{}
 	kind := kindBlocks
 	switch {
@@ -69,15 +71,15 @@ func (w *worker) parseModes(x, y int, mb *macroblock) {
 		if mb.y != predB {
 			kind = kindZero
 		}
-	case !r.bit(h.interProb):
+	case !r.Bit(h.interProb):
 		mb.y = predDC
-		if r.bit(h.probs.y[0]) {
-			if !r.bit(h.probs.y[1]) {
+		if r.Bit(h.probs.y[0]) {
+			if !r.Bit(h.probs.y[1]) {
 				mb.y = predVE
-				if r.bit(h.probs.y[2]) {
+				if r.Bit(h.probs.y[2]) {
 					mb.y = predHE
 				}
-			} else if mb.y = predTM; r.bit(h.probs.y[3]) {
+			} else if mb.y = predTM; r.Bit(h.probs.y[3]) {
 				mb.y = predB
 				for i := range mb.modes {
 					mb.modes[i] = readMode(r, &interModeProbs)
@@ -98,14 +100,14 @@ func (w *worker) parseModes(x, y int, mb *macroblock) {
 func (w *worker) keyModes(x int, mb *macroblock) {
 	r := &w.first
 	top := (*[4]uint8)(w.topModes[4*x:])
-	if r.bit(145) {
+	if r.Bit(145) {
 		m := uint8(predDC)
 		switch {
-		case !r.bit(156):
-			if r.bit(163) {
+		case !r.Bit(156):
+			if r.Bit(163) {
 				m = predVE
 			}
-		case !r.bit(128):
+		case !r.Bit(128):
 			m = predHE
 		default:
 			m = predTM
@@ -129,39 +131,39 @@ func (w *worker) keyModes(x int, mb *macroblock) {
 	mb.uv = readChroma(r, &[3]uint8{142, 114, 183})
 }
 
-func readChroma(r *boolReader, p *[3]uint8) uint8 {
+func readChroma(r *arith.Reader, p *[3]uint8) uint8 {
 	switch {
-	case !r.bit(p[0]):
+	case !r.Bit(p[0]):
 		return predDC
-	case !r.bit(p[1]):
+	case !r.Bit(p[1]):
 		return predVE
-	case !r.bit(p[2]):
+	case !r.Bit(p[2]):
 		return predHE
 	}
 	return predTM
 }
 
-func readMode(r *boolReader, p *[9]uint8) uint8 {
+func readMode(r *arith.Reader, p *[9]uint8) uint8 {
 	switch {
-	case !r.bit(p[0]):
+	case !r.Bit(p[0]):
 		return predDC
-	case !r.bit(p[1]):
+	case !r.Bit(p[1]):
 		return predTM
-	case !r.bit(p[2]):
+	case !r.Bit(p[2]):
 		return predVE
-	case !r.bit(p[3]):
-		if !r.bit(p[4]) {
+	case !r.Bit(p[3]):
+		if !r.Bit(p[4]) {
 			return predHE
 		}
-		if !r.bit(p[5]) {
+		if !r.Bit(p[5]) {
 			return predRD
 		}
 		return predVR
-	case !r.bit(p[6]):
+	case !r.Bit(p[6]):
 		return predLD
-	case !r.bit(p[7]):
+	case !r.Bit(p[7]):
 		return predVL
-	case !r.bit(p[8]):
+	case !r.Bit(p[8]):
 		return predHD
 	}
 	return predHU
@@ -172,37 +174,37 @@ func readMode(r *boolReader, p *[9]uint8) uint8 {
 func (w *worker) motion(x, y int, mb *macroblock) int {
 	r, h := &w.first, w.h
 	mb.ref = refLast
-	if r.bit(h.otherProb) {
+	if r.Bit(h.otherProb) {
 		mb.ref = refGolden
-		if r.bit(h.altProb) {
+		if r.Bit(h.altProb) {
 			mb.ref = refAlt
 		}
 	}
 	above, left, corner := &w.above[x+1], &w.row[x], &w.above[x]
 	near, votes := nearby(above, left, corner, mb.ref, &h.flip)
-	if !r.bit(motionProbs[votes[0]][0]) {
+	if !r.Bit(motionProbs[votes[0]][0]) {
 		return kindZero
 	}
 	b := boundsAt(x, y, w.mbw, w.mbh)
-	if !r.bit(motionProbs[votes[1]][1]) {
+	if !r.Bit(motionProbs[votes[1]][1]) {
 		mb.mv = b.clamp(near[1])
 		return kindMotion
 	}
-	if !r.bit(motionProbs[votes[2]][2]) {
+	if !r.Bit(motionProbs[votes[2]][2]) {
 		mb.mv = b.clamp(near[2])
 		return kindMotion
 	}
 	best := b.clamp(near[0])
-	if !r.bit(motionProbs[votes[3]][3]) {
+	if !r.Bit(motionProbs[votes[3]][3]) {
 		mb.mv = w.readVector(best)
 		return kindMotion
 	}
 	part := 3
-	if r.bit(110) {
+	if r.Bit(110) {
 		part = 2
-		if r.bit(111) {
+		if r.Bit(111) {
 			part = 0
-			if r.bit(150) {
+			if r.Bit(150) {
 				part = 1
 			}
 		}
@@ -223,11 +225,11 @@ func (w *worker) motion(x, y int, mb *macroblock) int {
 		p := &partProbs[partContext(l, a)]
 		var v mv
 		switch {
-		case !r.bit(p[0]):
+		case !r.Bit(p[0]):
 			v = l
-		case !r.bit(p[1]):
+		case !r.Bit(p[1]):
 			v = a
-		case r.bit(p[2]):
+		case r.Bit(p[2]):
 			v = w.readVector(best)
 		}
 		for j, q := range splits[part] {
@@ -312,20 +314,20 @@ func partContext(l, a mv) int {
 // readVector reads the difference to a prediction.
 func (w *worker) readVector(pred mv) mv {
 	p := &w.h.probs.vectors
-	y := w.first.component(&p[0])
-	x := w.first.component(&p[1])
+	y := readComponent(&w.first, &p[0])
+	x := readComponent(&w.first, &p[1])
 	return mv{pred.x + int16(x), pred.y + int16(y)}
 }
 
-func (r *boolReader) component(p *[mvProbs]uint8) int {
+func readComponent(r *arith.Reader, p *[mvProbs]uint8) int {
 	v := 0
 	bit := func(i int) int {
-		if r.bit(p[i]) {
+		if r.Bit(p[i]) {
 			return 1
 		}
 		return 0
 	}
-	if r.bit(p[mvLong]) {
+	if r.Bit(p[mvLong]) {
 		for i := range 3 {
 			v |= bit(mvBits+i) << i
 		}
@@ -333,7 +335,7 @@ func (r *boolReader) component(p *[mvProbs]uint8) int {
 			v |= bit(mvBits+i) << i
 		}
 		// Without higher bits this one must be set.
-		if v < 16 || r.bit(p[mvBits+3]) {
+		if v < 16 || r.Bit(p[mvBits+3]) {
 			v += 8
 		}
 	} else {
@@ -341,7 +343,7 @@ func (r *boolReader) component(p *[mvProbs]uint8) int {
 		j := bit(mvShort + 1 + 3*i)
 		v = 4*i + 2*j + bit(mvShort+2+3*i+j)
 	}
-	if v != 0 && r.bit(p[mvSign]) {
+	if v != 0 && r.Bit(p[mvSign]) {
 		return -v
 	}
 	return v
