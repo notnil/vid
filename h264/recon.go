@@ -17,9 +17,10 @@ type recon[T sample] struct {
 	cw, ch int      // size of a chroma block
 	kernels[T]
 
-	edge   [(16 + 5 + 3) * 48]T // blocks that reach over the edge of a picture
-	other  [3][256 + margin]T   // the second prediction of two
-	limits [4]int32             // for the deblocking filters
+	edge        [(16 + 5 + 3) * 48]T // blocks that reach over the edge of a picture
+	other       [3][256 + margin]T   // the second prediction of two
+	side, above [16]T                // samples next to a macroblock
+	limits      [4]int32             // for the deblocking filters
 
 	// Where to put the prediction of a partition, and the second of two.
 	dst, second            [3][]T
@@ -260,7 +261,8 @@ func (w *worker) usableLeft() (rows uint) {
 func (c *recon[T]) intra16(w *worker, p, o, stride int) {
 	s := c.p[p]
 	left, up := w.usableLeft() == 15, w.usable(w.b)
-	var l, t [16]T
+	l, t := &c.side, &c.above
+	*l, *t = [16]T{}, [16]T{}
 	if left {
 		for y := range l {
 			l[y] = s[o+y*stride-1]
@@ -340,7 +342,8 @@ func (c *recon[T]) intraChroma(w *worker, p, o, stride int) {
 	s := c.p[p]
 	rows, up := w.usableLeft(), w.usable(w.b)
 	n, m := c.cw, c.ch
-	var l, t [16]T
+	l, t := &c.side, &c.above
+	*l, *t = [16]T{}, [16]T{}
 	if rows != 0 {
 		for y := range m {
 			l[y] = s[o+y*stride-1]

@@ -532,7 +532,66 @@ func strongLumaVector(p []uint8, at, across, along, n int, alpha, beta int32) {
 	}
 }
 
+func normalChroma(p1, p0, q0, q1 i16, alpha, beta int32, limit i16) (i16, i16) {
+	b := splat(int16(beta))
+	on := below(p0, q0, splat(int16(alpha))).And(below(p1, p0, b)).And(below(q1, q0, b)).
+		And(limit.Greater(splat(-1)).ToInt16x16())
+	t := limit.Add(splat(1)).And(on)
+	d := q0.Sub(p0).ShiftAllLeft(2).Add(p1.Sub(q1)).Add(splat(4)).ShiftAllRight(3)
+	d = d.Max(i16{}.Sub(t)).Min(t)
+	return clampU8(p0.Add(d)), clampU8(q0.Sub(d))
+}
+
+func strongChroma8(p1, p0, q0, q1 i16, alpha, beta int32) (i16, i16) {
+	b, two := splat(int16(beta)), splat(2)
+	on := below(p0, q0, splat(int16(alpha))).And(below(p1, p0, b)).And(below(q1, q0, b))
+	np := p1.Add(p1).Add(p0).Add(q1).Add(two).ShiftAllRight(2)
+	nq := q1.Add(q1).Add(q0).Add(p1).Add(two).ShiftAllRight(2)
+	return choose(on, np, p0), choose(on, nq, q0)
+}
+
+// Columns 0 to 3 of four lines of four bytes, as 16-bit lanes.
+var column4 = [4][32]int8{column4Mask(0), column4Mask(1), column4Mask(2), column4Mask(3)}
+
+func column4Mask(c int8) [32]int8 {
+	return laneMask(c, -1, c+4, -1, c+8, -1, c+12, -1, -1, -1, -1, -1, -1, -1, -1, -1)
+}
+
+var limitLanes4 = [32]int8{
+	0, 1, 0, 1, 2, 3, 2, 3, -1, -1, -1, -1, -1, -1, -1, -1,
+	4, 5, 4, 5, 6, 7, 6, 7, -1, -1, -1, -1, -1, -1, -1, -1,
+}
+
+// columns4 loads eight lines of four samples as columns. Each half of the
+// registers has four lines.
+func columns4(p []uint8, at, stride int) (a, b, c, d i16) {
+	var r [4]uint64
+	for i := range r {
+		q := p[at+2*i*stride:]
+		r[i] = uint64(binary.LittleEndian.Uint32(q)) | uint64(binary.LittleEndian.Uint32(q[stride:]))<<32
+	}
+	v := archsimd.LoadUint64x4Array(&r).ReshapeToUint8s()
+	return v.PermuteOrZeroGrouped(mask(&column4[0])).AsInt16x16(), v.PermuteOrZeroGrouped(mask(&column4[1])).AsInt16x16(),
+		v.PermuteOrZeroGrouped(mask(&column4[2])).AsInt16x16(), v.PermuteOrZeroGrouped(mask(&column4[3])).AsInt16x16()
+}
+
+// storePairs stores two columns made by columns4.
+func storePairs(p []uint8, at, stride int, a, b i16) {
+	var r [4]uint64
+	a.Or(b.ShiftAllLeft(8)).ToBits().ReshapeToUint64s().StoreArray(&r)
+	archsimd.ClearAVXUpperBits()
+	for i := range 8 {
+		binary.LittleEndian.PutUint16(p[at+i*stride:], uint16(r[i>>2<<1]>>(i&3*16)))
+	}
+}
+
 func edgeChromaVector(p []uint8, at, across, along, seg int, alpha, beta int32, tc *[4]int32, top int32) {
+	if seg == 2 && across == 1 {
+		p1, p0, q0, q1 := columns4(p, at-2, along)
+		p0, q0 = normalChroma(p1, p0, q0, q1, alpha, beta, limits(tc, &limitLanes4))
+		storePairs(p, at-1, along, p0, q0)
+		return
+	}
 	if seg != 2 || along != 1 {
 		edgeChromaScalar(p, at, across, along, seg, alpha, beta, tc, top)
 		return
@@ -540,27 +599,25 @@ func edgeChromaVector(p []uint8, at, across, along, seg int, alpha, beta int32, 
 	limit := limits(tc, &limitLanes2)
 	p1, p0 := widen(bytesAt(p, at-2*across)), widen(bytesAt(p, at-across))
 	q0, q1 := widen(bytesAt(p, at)), widen(bytesAt(p, at+across))
-	b := splat(int16(beta))
-	on := below(p0, q0, splat(int16(alpha))).And(below(p1, p0, b)).And(below(q1, q0, b)).
-		And(limit.Greater(splat(-1)).ToInt16x16())
-	t := limit.Add(splat(1)).And(on)
-	d := q0.Sub(p0).ShiftAllLeft(2).Add(p1.Sub(q1)).Add(splat(4)).ShiftAllRight(3)
-	d = d.Max(i16{}.Sub(t)).Min(t)
-	put2(p[at-across:], across, 8, clampU8(p0.Add(d)), clampU8(q0.Sub(d)))
+	p0, q0 = normalChroma(p1, p0, q0, q1, alpha, beta, limit)
+	put2(p[at-across:], across, 8, p0, q0)
 	archsimd.ClearAVXUpperBits()
 }
 
 func strongChromaVector(p []uint8, at, across, along, n int, alpha, beta int32) {
+	if n == 8 && across == 1 {
+		p1, p0, q0, q1 := columns4(p, at-2, along)
+		p0, q0 = strongChroma8(p1, p0, q0, q1, alpha, beta)
+		storePairs(p, at-1, along, p0, q0)
+		return
+	}
 	if n != 8 || along != 1 {
 		strongChromaScalar(p, at, across, along, n, alpha, beta)
 		return
 	}
 	p1, p0 := widen(bytesAt(p, at-2*across)), widen(bytesAt(p, at-across))
 	q0, q1 := widen(bytesAt(p, at)), widen(bytesAt(p, at+across))
-	b, two := splat(int16(beta)), splat(2)
-	on := below(p0, q0, splat(int16(alpha))).And(below(p1, p0, b)).And(below(q1, q0, b))
-	np := p1.Add(p1).Add(p0).Add(q1).Add(two).ShiftAllRight(2)
-	nq := q1.Add(q1).Add(q0).Add(p1).Add(two).ShiftAllRight(2)
-	put2(p[at-across:], across, 8, choose(on, np, p0), choose(on, nq, q0))
+	p0, q0 = strongChroma8(p1, p0, q0, q1, alpha, beta)
+	put2(p[at-across:], across, 8, p0, q0)
 	archsimd.ClearAVXUpperBits()
 }
