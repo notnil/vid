@@ -1244,11 +1244,13 @@ func (w *worker) luma(r *bitReader, m *mbInfo, p int) bool {
 		if useCabac {
 			coded := true
 			if s.sps.chroma == 3 {
+				// Neighbors with the smaller transform do not count.
+				counts := func(mb int) bool { return mb < 0 || w.mbs[mb].kind&(mbT8|mbPCM) != 0 }
 				inc := 0
-				if c[k-1] != 0 {
+				if c[k-1] != 0 && (x > 0 || counts(int(w.left[y].mb))) {
 					inc++
 				}
-				if c[k-8] != 0 {
+				if c[k-8] != 0 && (y > 0 || counts(w.b)) {
 					inc += 2
 				}
 				coded = w.codedFlag(cat8, inc)

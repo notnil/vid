@@ -17,9 +17,13 @@ type recon[T sample] struct {
 	cw, ch int      // size of a chroma block
 	kernels[T]
 
-	edge  [(16 + 5 + 3) * 48]T // blocks that reach over the edge of a picture
-	other [3][256 + margin]T   // the second prediction of two
-	pred  [16*24 + margin]T    // predictions with the size of the block as stride
+	edge   [(16 + 5 + 3) * 48]T // blocks that reach over the edge of a picture
+	other  [3][256 + margin]T   // the second prediction of two
+	limits [4]int32             // for the deblocking filters
+
+	// Where to put the prediction of a partition, and the second of two.
+	dst, second            [3][]T
+	dstStride, otherStride [3]int
 }
 
 func (c *recon[T]) start(p *picture) {
@@ -29,6 +33,9 @@ func (c *recon[T]) start(p *picture) {
 	c.cw, c.ch = chromaSize(p.sps)
 	if c.kernels.luma == nil {
 		c.kernels = newKernels[T]()
+		for i := range c.other {
+			c.second[i], c.otherStride[i] = c.other[i][:], 16
+		}
 	}
 }
 

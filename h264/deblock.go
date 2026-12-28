@@ -143,7 +143,7 @@ func (c *recon[T]) edges(w *worker, px []T, at, across, along, n int, bs *[4]uin
 		}
 		return
 	}
-	var tc [4]int32
+	tc := &c.limits
 	for i, s := range bs {
 		tc[i] = -1
 		if s > 0 {
@@ -152,9 +152,9 @@ func (c *recon[T]) edges(w *worker, px []T, at, across, along, n int, bs *[4]uin
 	}
 	top := c.top[min(p, 1)]
 	if small {
-		c.edgeChroma(px, at, across, along, n/4, alpha, beta, &tc, top)
+		c.edgeChroma(px, at, across, along, n/4, alpha, beta, tc, top)
 	} else {
-		c.edgeLuma(px, at, across, along, n/4, alpha, beta, &tc, top)
+		c.edgeLuma(px, at, across, along, n/4, alpha, beta, tc, top)
 	}
 }
 

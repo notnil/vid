@@ -46,6 +46,8 @@ func raw(dst []byte, m image.Image) []byte {
 			cw, ch := chromaBounds(m.SubsampleRatio, w, h)
 			deep(m.Cb, m.CStride, cw, ch)
 			deep(m.Cr, m.CStride, cw, ch)
+		} else {
+			dst = append(dst, bytes.Repeat([]byte{0, 1 << (m.Depth - 9)}, w*h/2)...)
 		}
 	}
 	return dst

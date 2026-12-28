@@ -59,8 +59,7 @@ func (w *worker) uniform() bool {
 
 // part predicts bw x bh blocks at x, y with the lists in use.
 func (c *recon[T]) part(w *worker, x, y, bw, bh int, use uint8) {
-	var dst [3][]T
-	var stride [3]int
+	dst, stride := &c.dst, &c.dstStride
 	planes := 1
 	if c.ch > 0 {
 		planes = 3
@@ -77,13 +76,13 @@ func (c *recon[T]) part(w *worker, x, y, bw, bh int, use uint8) {
 	i := at(x, y)
 	r0, r1 := int(w.refs[0][i]), int(w.refs[1][i])
 	s := w.s
-	size := [3][2]int{{4 * bw, 4 * bh}, {c.cw / 4 * bw, c.ch / 4 * bh}, {c.cw / 4 * bw, c.ch / 4 * bh}}
+	size := &[3][2]int{{4 * bw, 4 * bh}, {c.cw / 4 * bw, c.ch / 4 * bh}, {c.cw / 4 * bw, c.ch / 4 * bh}}
 	if use != 3 {
 		l, r := 0, r0
 		if use == 2 {
 			l, r = 1, r1
 		}
-		c.fetch(w, l, r, x, y, bw, bh, w.mvs[l][i], &dst, &stride)
+		c.fetch(w, l, r, x, y, bw, bh, w.mvs[l][i], dst, stride)
 		if s.weighted {
 			if w.mbaff && w.field {
 				r >>= 1
@@ -99,10 +98,9 @@ func (c *recon[T]) part(w *worker, x, y, bw, bh int, use uint8) {
 		}
 		return
 	}
-	c.fetch(w, 0, r0, x, y, bw, bh, w.mvs[0][i], &dst, &stride)
-	other := [3][]T{c.other[0][:], c.other[1][:], c.other[2][:]}
-	lines := [3]int{16, 16, 16}
-	c.fetch(w, 1, r1, x, y, bw, bh, w.mvs[1][i], &other, &lines)
+	c.fetch(w, 0, r0, x, y, bw, bh, w.mvs[0][i], dst, stride)
+	other := &c.second
+	c.fetch(w, 1, r1, x, y, bw, bh, w.mvs[1][i], other, &c.otherStride)
 	for p := range planes {
 		w0, w1, off, d := int32(32), int32(32), int32(0), uint(5)
 		if w.implicit {
