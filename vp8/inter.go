@@ -99,18 +99,16 @@ func (w *worker) predict(dst []uint8, ds int, r *plane, x, y, bw, bh, vx, vy int
 	}
 }
 
-// inter predicts a macroblock from another picture: luma in place, and chroma
-// in the workspace.
-func (w *worker) inter(x, y int, mb *macroblock) {
-	p := w.p
+// inter predicts a macroblock from another picture. V goes 8 bytes after U.
+func (w *worker) inter(x, y int, mb *macroblock, luma []uint8, stride int, b []uint8, bs int) {
 	ref := w.refs[mb.ref]
 	var planes [3]plane
 	for c := range planes {
-		planes[c] = plane{ref.pix[c], ref.stride[c], ref.stride[c], ref.rows[c]}
+		planes[c] = plane{ref.pix[c], ref.stride[c], 16 * w.mbw, ref.rows[c]}
+		if c > 0 {
+			planes[c].w = 8 * w.mbw
+		}
 	}
-	at := 16*y*p.stride[0] + 16*x
-	luma, stride := p.pix[0][at:], p.stride[0]
-	b := &w.space
 	mask := -1
 	if w.h.whole {
 		mask = ^7
@@ -120,8 +118,8 @@ func (w *worker) inter(x, y int, mb *macroblock) {
 		w.await(ref, 16*y+16+int(v.y)>>2)
 		w.predict(luma, stride, &planes[0], 16*x, 16*y, 16, 16, 2*int(v.x), 2*int(v.y))
 		cx, cy := int(v.x)&mask, int(v.y)&mask
-		w.predict(b[origin:], bps, &planes[1], 8*x, 8*y, 8, 8, cx, cy)
-		w.predict(b[origin+8:], bps, &planes[2], 8*x, 8*y, 8, 8, cx, cy)
+		w.predict(b, bs, &planes[1], 8*x, 8*y, 8, 8, cx, cy)
+		w.predict(b[8:], bs, &planes[2], 8*x, 8*y, 8, 8, cx, cy)
 		return
 	}
 	low := 0
@@ -129,7 +127,7 @@ func (w *worker) inter(x, y int, mb *macroblock) {
 		low = max(low, i&^3+4+int(mb.mvs[i].y)>>2)
 	}
 	w.await(ref, 16*y+low)
-	if mb.small {
+	if mb.part == 3 {
 		for i, v := range mb.mvs {
 			bx, by := i&3*4, i>>2*4
 			w.predict(luma[by*stride+bx:], stride, &planes[0], 16*x+bx, 16*y+by, 4, 4, 2*int(v.x), 2*int(v.y))
@@ -147,9 +145,9 @@ func (w *worker) inter(x, y int, mb *macroblock) {
 		v0, v1, v2, v3 := mb.mvs[k], mb.mvs[k+1], mb.mvs[k+4], mb.mvs[k+5]
 		cx := quarter(int(v0.x)+int(v1.x)+int(v2.x)+int(v3.x)) & mask
 		cy := quarter(int(v0.y)+int(v1.y)+int(v2.y)+int(v3.y)) & mask
-		o := origin + by*bps + bx
-		w.predict(b[o:], bps, &planes[1], 8*x+bx, 8*y+by, 4, 4, cx, cy)
-		w.predict(b[o+8:], bps, &planes[2], 8*x+bx, 8*y+by, 4, 4, cx, cy)
+		o := by*bs + bx
+		w.predict(b[o:], bs, &planes[1], 8*x+bx, 8*y+by, 4, 4, cx, cy)
+		w.predict(b[o+8:], bs, &planes[2], 8*x+bx, 8*y+by, 4, 4, cx, cy)
 	}
 }
 

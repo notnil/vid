@@ -52,7 +52,7 @@ func (x *encWorker) guessMode(px, py, lg, mode int) int32 {
 	p := x.view[0][:]
 	x.recon.render(p, 64, top, left, lg, mode, 8, n < 32, false)
 	src, ss := x.source(area{px, py, n, n})
-	return x.k.satd(src, ss, p, 64, n, n)
+	return x.k.SATD(src, ss, p, 64, n, n)
 }
 
 // guessIntra tells about how well intra prediction does.
@@ -212,7 +212,7 @@ func (x *encWorker) codeColor(b area, lg int, u *unit) float32 {
 		predict(code)
 		for c := 1; c < 3; c++ {
 			src, ss := x.plane(c, b.x, b.y)
-			j += float32(float32(x.k.satd(src, ss, r.p[c][at:], r.stride[1], size, size)) * root)
+			j += float32(float32(x.k.SATD(src, ss, r.p[c][at:], r.stride[1], size, size)) * root)
 		}
 		list[i] = guess{j, code}
 	}

@@ -133,7 +133,7 @@ func (w *worker) build(x, y int, mb *macroblock) {
 	at := 16*y*stride + 16*x
 	luma := p.pix[0][at:]
 	if mb.ref != refIntra {
-		w.inter(x, y, mb)
+		w.inter(x, y, mb, luma, stride, b[origin:], bps)
 		for j := range 4 {
 			if mb.nz>>(4*j)&15 != 0 {
 				inverseStrip(luma, 4*j*stride, stride, (*[stripLen]int16)(w.coeffs[j*stripLen:]))
@@ -231,14 +231,23 @@ func (w *worker) filterRow(y int) {
 	if w.h.level == 0 {
 		return
 	}
-	p, stride := w.p.pix[0], w.p.stride[0]
-	for x := range w.mbw {
-		f := w.row[x+1].filter
+	p := w.p
+	row := w.row[1:][:w.mbw]
+	filterLuma(p.pix[0], 16*y*p.stride[0], p.stride[0], row, y > 0, w.h.simple)
+	if !w.h.simple {
+		filterChroma(p.pix[1], p.pix[2], 8*y*p.stride[1], p.stride[1], row, y > 0)
+	}
+}
+
+// filterLuma filters a row of macroblocks, which begins at o.
+func filterLuma(p []uint8, o, stride int, row []macroblock, top, simple bool) {
+	for x := range row {
+		f := row[x].filter
 		if f.limit == 0 {
 			continue
 		}
-		o := 16*y*stride + 16*x
-		if w.h.simple {
+		o := o + 16*x
+		if simple {
 			if x > 0 {
 				simpleEdge(p, o, 1, stride, f.limit+4)
 			}
@@ -247,7 +256,7 @@ func (w *worker) filterRow(y int) {
 					simpleEdge(p, o+i, 1, stride, f.limit)
 				}
 			}
-			if y > 0 {
+			if top {
 				simpleEdge(p, o, stride, 1, f.limit+4)
 			}
 			if f.inner {
@@ -263,7 +272,7 @@ func (w *worker) filterRow(y int) {
 		if f.inner {
 			innerV(p, o, stride, f)
 		}
-		if y > 0 {
+		if top {
 			q := p[o-4*stride:]
 			filterH(q, q[8:], stride, f, true)
 		}
@@ -274,23 +283,22 @@ func (w *worker) filterRow(y int) {
 			}
 		}
 	}
-	if w.h.simple {
-		return
-	}
-	u, v, stride := w.p.pix[1], w.p.pix[2], w.p.stride[1]
-	for x := range w.mbw {
-		f := w.row[x+1].filter
+}
+
+func filterChroma(u, v []uint8, o, stride int, row []macroblock, top bool) {
+	for x := range row {
+		f := row[x].filter
 		if f.limit == 0 {
 			continue
 		}
-		o := 8*y*stride + 8*x
+		o := o + 8*x
 		if x > 0 {
 			filterV(u[o-4:], v[o-4:], stride, f, true)
 		}
 		if f.inner {
 			filterV(u[o:], v[o:], stride, f, false)
 		}
-		if y > 0 {
+		if top {
 			filterH(u[o-4*stride:], v[o-4*stride:], stride, f, true)
 		}
 		if f.inner {

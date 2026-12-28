@@ -22,8 +22,8 @@ type macroblock struct {
 	y, uv  uint8
 	ref    uint8
 	seg    uint8
-	split  bool // blocks have vectors of their own
-	small  bool // in parts of less than 8x8 samples
+	split  bool  // blocks have vectors of their own
+	part   uint8 // how it is divided, if split
 	skip   bool
 	filter filterParam
 	nz     uint32 // which of the 24 blocks have coefficients
@@ -178,67 +178,22 @@ func (w *worker) motion(x, y int, mb *macroblock) int {
 			mb.ref = refAlt
 		}
 	}
-	// The vectors of the neighbors, and how much speaks for each. The first is
-	// zero.
-	var near [4]mv
-	var votes [4]int
-	n := 0
 	above, left, corner := &w.above[x+1], &w.row[x], &w.above[x]
-	for i, m := range [3]*macroblock{above, left, corner} {
-		if m.ref == refIntra {
-			continue
-		}
-		weight := 2 - i>>1
-		if m.mv == (mv{}) {
-			votes[0] += weight
-			continue
-		}
-		v := m.mv
-		if h.flip[m.ref] != h.flip[mb.ref] {
-			v.x, v.y = -v.x, -v.y
-		}
-		if v != near[n] {
-			n++
-			near[n] = v
-		}
-		votes[n] += weight
-	}
-	if votes[3] > 0 && near[3] == near[1] {
-		votes[1]++
-	}
-	if votes[2] > votes[1] {
-		votes[1], votes[2] = votes[2], votes[1]
-		near[1], near[2] = near[2], near[1]
-	}
-	best := near[0]
-	if votes[1] >= votes[0] {
-		best = near[1]
-	}
+	near, votes := nearby(above, left, corner, mb.ref, &h.flip)
 	if !r.bit(motionProbs[votes[0]][0]) {
 		return kindZero
 	}
-	// Vectors taken over may reach this far out of the picture.
-	lox, hix := -4*(16*x+16), 4*(16*(w.mbw-1-x)+16)
-	loy, hiy := -4*(16*y+16), 4*(16*(w.mbh-1-y)+16)
-	clamp := func(v mv) mv {
-		return mv{int16(min(max(int(v.x), lox), hix)), int16(min(max(int(v.y), loy), hiy))}
-	}
+	b := boundsAt(x, y, w.mbw, w.mbh)
 	if !r.bit(motionProbs[votes[1]][1]) {
-		mb.mv = clamp(near[1])
+		mb.mv = b.clamp(near[1])
 		return kindMotion
 	}
 	if !r.bit(motionProbs[votes[2]][2]) {
-		mb.mv = clamp(near[2])
+		mb.mv = b.clamp(near[2])
 		return kindMotion
 	}
-	best = clamp(best)
-	divided := 0
-	for i, m := range [3]*macroblock{above, left, corner} {
-		if m.split {
-			divided += 2 - i>>1
-		}
-	}
-	if !r.bit(motionProbs[divided][3]) {
+	best := b.clamp(near[0])
+	if !r.bit(motionProbs[votes[3]][3]) {
 		mb.mv = w.readVector(best)
 		return kindMotion
 	}
@@ -252,7 +207,7 @@ func (w *worker) motion(x, y int, mb *macroblock) int {
 			}
 		}
 	}
-	mb.small = part == 3
+	mb.part = uint8(part)
 	for i, k := range splitFirst[part] {
 		var l, a mv
 		if k&3 > 0 {
@@ -265,18 +220,7 @@ func (w *worker) motion(x, y int, mb *macroblock) int {
 		} else {
 			a = above.vector(int(k) + 12)
 		}
-		p := &partProbs[0]
-		switch zero := (mv{}); {
-		case l == a:
-			p = &partProbs[1]
-			if a == zero {
-				p = &partProbs[4]
-			}
-		case a == zero:
-			p = &partProbs[3]
-		case l == zero:
-			p = &partProbs[2]
-		}
+		p := &partProbs[partContext(l, a)]
 		var v mv
 		switch {
 		case !r.bit(p[0]):
@@ -295,6 +239,74 @@ func (w *worker) motion(x, y int, mb *macroblock) int {
 	mb.split = true
 	mb.mv = mb.mvs[15]
 	return kindSplit
+}
+
+// nearby looks at the vectors of the neighbors of a macroblock. It returns the
+// base for new vectors, the nearest one and the next, and what selects the
+// probabilities of the four decisions about the mode.
+func nearby(above, left, corner *macroblock, ref uint8, flip *[4]bool) (near [4]mv, votes [4]int) {
+	n, divided := 0, 0
+	for i, m := range [3]*macroblock{above, left, corner} {
+		if m.ref == refIntra {
+			continue
+		}
+		weight := 2 - i>>1
+		if m.split {
+			divided += weight
+		}
+		if m.mv == (mv{}) {
+			votes[0] += weight
+			continue
+		}
+		v := m.mv
+		if flip[m.ref] != flip[ref] {
+			v.x, v.y = -v.x, -v.y
+		}
+		if v != near[n] {
+			n++
+			near[n] = v
+		}
+		votes[n] += weight
+	}
+	if votes[3] > 0 && near[3] == near[1] {
+		votes[1]++
+	}
+	if votes[2] > votes[1] {
+		votes[1], votes[2] = votes[2], votes[1]
+		near[1], near[2] = near[2], near[1]
+	}
+	if votes[1] >= votes[0] {
+		near[0] = near[1]
+	}
+	votes[3] = divided
+	return near, votes
+}
+
+// bounds is how far vectors that are taken over may reach out of the picture.
+type bounds struct{ lox, hix, loy, hiy int }
+
+func boundsAt(x, y, mbw, mbh int) bounds {
+	return bounds{-4 * (16*x + 16), 4 * (16*(mbw-1-x) + 16), -4 * (16*y + 16), 4 * (16*(mbh-1-y) + 16)}
+}
+
+func (b *bounds) clamp(v mv) mv {
+	return mv{int16(min(max(int(v.x), b.lox), b.hix)), int16(min(max(int(v.y), b.loy), b.hiy))}
+}
+
+// partContext selects the probabilities for the vector of a part by those to
+// the left and above.
+func partContext(l, a mv) int {
+	switch zero := (mv{}); {
+	case l == a && a == zero:
+		return 4
+	case l == a:
+		return 1
+	case a == zero:
+		return 3
+	case l == zero:
+		return 2
+	}
+	return 0
 }
 
 // readVector reads the difference to a prediction.

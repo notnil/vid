@@ -56,7 +56,7 @@ func (x *encWorker) at(tmp *block64, r *surface, b area, v mv) ([]uint8, int) {
 	if !q.both {
 		return p, r.line
 	}
-	x.k.average(tmp[:], 64, p, r.line, r.luma[q.b&3][o+int(q.right)+int(q.belowB)*r.line:], r.line, b.w, b.h)
+	x.k.Average(tmp[:], 64, p, r.line, r.luma[q.b&3][o+int(q.right)+int(q.belowB)*r.line:], r.line, b.w, b.h)
 	return tmp[:], 64
 }
 
@@ -95,7 +95,7 @@ func (x *encWorker) search(r *surface, b area, pred mv, candidates []mv) (mv, in
 	src, ss := x.source(b)
 	base := r.zero + b.y*r.line + b.x
 	cost := func(vx, vy int) int32 {
-		return x.k.sad(src, ss, r.luma[0][base+vy*r.line+vx:], r.line, b.w, b.h) + x.costMV(mv{int16(4 * vx), int16(4 * vy)}, pred)
+		return x.k.SAD(src, ss, r.luma[0][base+vy*r.line+vx:], r.line, b.w, b.h) + x.costMV(mv{int16(4 * vx), int16(4 * vy)}, pred)
 	}
 	bx, by, best := 0, 0, int32(1<<30)
 	var tried [12][2]int
@@ -159,7 +159,7 @@ func (x *encWorker) refine(r *surface, b area, v, pred mv, half, quarter int) (m
 	src, ss := x.source(b)
 	cost := func(v mv) int32 {
 		p, stride := x.at(&x.view[0], r, b, v)
-		return x.k.satd(src, ss, p, stride, b.w, b.h) + x.costMV(v, pred)
+		return x.k.SATD(src, ss, p, stride, b.w, b.h) + x.costMV(v, pred)
 	}
 	best := cost(v)
 	try := func(step int16, n int) {
@@ -202,8 +202,8 @@ func (x *encWorker) compare(b area, m *motion) int32 {
 		}
 	}
 	if n == 2 {
-		x.k.average(x.view[2][:], 64, p[0], st[0], p[1], st[1], b.w, b.h)
+		x.k.Average(x.view[2][:], 64, p[0], st[0], p[1], st[1], b.w, b.h)
 		p[0], st[0] = x.view[2][:], 64
 	}
-	return x.k.satd(src, ss, p[0], st[0], b.w, b.h)
+	return x.k.SATD(src, ss, p[0], st[0], b.w, b.h)
 }

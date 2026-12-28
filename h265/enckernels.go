@@ -1,17 +1,13 @@
 package h265
 
-import "github.com/notnil/vid/internal/fdct"
+import (
+	"github.com/notnil/vid/internal/fdct"
+	"github.com/notnil/vid/internal/pel"
+)
 
 // encKernels are the inner loops of the encoder.
 type encKernels struct {
-	// sad and satd compare blocks. Their sides are multiples of eight, and of
-	// four also for satd. The latter adds up a quarter of the differences
-	// after Hadamard transforms of eight samples, or half of those after
-	// transforms of four if a side is only that long.
-	sad  func(a []uint8, as int, b []uint8, bs int, w, h int) int32
-	satd func(a []uint8, as int, b []uint8, bs int, w, h int) int32
-	// average mixes blocks, whose width is a multiple of eight.
-	average func(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w, h int)
+	pel.Kernels
 
 	// residual subtracts the prediction of a square block from the source and
 	// returns the energy of the difference. res has eight columns each.
@@ -38,68 +34,8 @@ func newEncKernels() encKernels {
 
 func scalarEncKernels() encKernels {
 	return encKernels{
-		sad: sadScalar, satd: satdScalar, average: averageScalar, residual: residualScalar, levels: levelsScalar,
+		Kernels: pel.Scalar(), residual: residualScalar, levels: levelsScalar,
 		half: halfScalar, sort: sortScalar,
-	}
-}
-
-func sadScalar(a []uint8, as int, b []uint8, bs int, w, h int) (s int32) {
-	for y := range h {
-		p, q := a[y*as:][:w], b[y*bs:][:w]
-		for x, v := range p {
-			d := int32(v) - int32(q[x])
-			s += max(d, -d)
-		}
-	}
-	return s
-}
-
-func satdScalar(a []uint8, as int, b []uint8, bs int, w, h int) (s int32) {
-	n := 8
-	if min(w, h) == 4 {
-		n = 4
-	}
-	var t [64]int32
-	for y := 0; y < h; y += n {
-		for x := 0; x < w; x += n {
-			for j := range n {
-				p, q := a[(y+j)*as+x:][:n], b[(y+j)*bs+x:][:n]
-				for i, v := range p {
-					t[j*n+i] = int32(v) - int32(q[i])
-				}
-				hadamard(t[j*n:], n, 1)
-			}
-			for i := range n {
-				hadamard(t[i:], n, n)
-			}
-			for _, v := range t[:n*n] {
-				s += max(v, -v)
-			}
-		}
-	}
-	if n == 4 {
-		return s >> 1
-	}
-	return (s + 2) >> 2
-}
-
-func hadamard(t []int32, n, step int) {
-	for h := 1; h < n; h *= 2 {
-		for i := 0; i < n; i += 2 * h {
-			for j := i; j < i+h; j++ {
-				a, b := t[j*step], t[(j+h)*step]
-				t[j*step], t[(j+h)*step] = a+b, a-b
-			}
-		}
-	}
-}
-
-func averageScalar(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w, h int) {
-	for y := range h {
-		d, p, q := dst[y*ds:][:w], a[y*as:][:w], b[y*bs:][:w]
-		for x := range d {
-			d[x] = uint8((int(p[x]) + int(q[x]) + 1) >> 1)
-		}
 	}
 }
 

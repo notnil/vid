@@ -30,9 +30,13 @@ type Frame struct {
 	Kind  int
 	Key   bool
 	Refer bool // other frames refer to this one
+	Early bool // comes before the frames that are shown before it
+
+	// Tree is how much the use of a block for later frames lowers its
+	// quantizer.
+	Tree float32
 
 	look *lowres
-	tree float32
 }
 
 // Margin after the planes, so that vector code may read past the last sample.

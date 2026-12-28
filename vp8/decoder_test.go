@@ -161,6 +161,21 @@ func TestKernels(t *testing.T) {
 		if c != d {
 			t.Fatal("inverseStrip leaves different coefficients")
 		}
+		forwardStripScalar(src[o:], 16, a[o:], stride, &c)
+		forwardStrip(src[o:], 16, a[o:], stride, &d)
+		if c != d {
+			t.Fatal("forwardStrip differs")
+		}
+		var preds [nPred + 2][16]uint8
+		for i := range preds {
+			fill(preds[i][:], r.IntN(4))
+		}
+		var x, y [nPred + 2]int32
+		rankModesScalar(src[o:], &preds, &x)
+		rankModes(src[o:], &preds, &y)
+		if x != y {
+			t.Fatal("rankModes differs")
+		}
 	}
 }
 

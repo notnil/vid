@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"image"
@@ -17,6 +18,8 @@ import (
 	"github.com/notnil/vid"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
+	"github.com/notnil/vid/ivf"
+	"github.com/notnil/vid/vp8"
 	"github.com/notnil/vid/y4m"
 	go264 "github.com/oops1/go.264"
 )
@@ -28,7 +31,7 @@ func main() {
 	rate := flag.Int("b", 0, "bits per second")
 	limit := flag.Int("n", 1<<30, "frames")
 	low := flag.Bool("low", false, "low latency")
-	codec := flag.String("codec", "h264", "h264 or h265")
+	codec := flag.String("codec", "h264", "h264, h265 or vp8")
 	lib := flag.String("lib", "vid", "vid, or oops1, oops1-best or gen2brain")
 	key := flag.Int("key", 0, "distance of key frames")
 	prof := flag.String("prof", "", "CPU profile")
@@ -61,6 +64,9 @@ func main() {
 	case "h265":
 		e, err = h265.NewEncoder(h265.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
 			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key, StartCodes: true})
+	case "vp8":
+		e, err = vp8.NewEncoder(vp8.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
+			Quality: *q, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key})
 	default:
 		log.Fatal("unknown codec")
 	}
@@ -71,6 +77,13 @@ func main() {
 		f, _ := os.Create(*prof)
 		pprof.StartCPUProfile(f)
 	}
+	var file bytes.Buffer
+	var mux vid.Muxer
+	if s := e.Stream(); s.Codec == vid.VP8 {
+		if mux, err = ivf.NewWriter(&file, s, h.RateNum, h.RateDen); err != nil {
+			log.Fatal(err)
+		}
+	}
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
 	var out []byte
@@ -80,6 +93,12 @@ func main() {
 			log.Fatal(err)
 		}
 		for _, p := range p {
+			if mux != nil {
+				if err := mux.Write(p); err != nil {
+					log.Fatal(err)
+				}
+				continue
+			}
 			out = append(out, p.Data...)
 		}
 	}
@@ -94,6 +113,9 @@ func main() {
 		add(e.Flush())
 	}
 	t := time.Since(begin)
+	if mux != nil {
+		out = file.Bytes()
+	}
 	if *prof != "" {
 		pprof.StopCPUProfile()
 	}

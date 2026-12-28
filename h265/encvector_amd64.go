@@ -4,121 +4,20 @@ package h265
 
 import (
 	"simd/archsimd"
-	"unsafe"
 
 	"github.com/notnil/vid/internal/fdct"
+	"github.com/notnil/vid/internal/pel"
 )
 
 func vectorizeEnc(k *encKernels) {
 	if !hasAVX2 {
 		return
 	}
-	k.sad = sadVector
-	k.satd = satdVector
-	k.average = averageVector
+	k.Kernels = pel.New()
 	k.residual = residualVector
 	k.levels = levelsVector
 	k.half = halfVector
 	k.sort = sortVector
-}
-
-// twoRows loads 16 samples of two lines.
-func twoRows(p []uint8, o, stride int) u8 {
-	_, _ = p[o+15], p[o+stride+15]
-	return u8{}.SetLo(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Pointer(&p[o])))).
-		SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Pointer(&p[o+stride]))))
-}
-
-func sadVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if w < 8 {
-		return sadScalar(a, as, b, bs, w, h)
-	}
-	var s archsimd.Uint64x4
-	var t [4]uint64
-	x := 0
-	for ; x+32 <= w; x += 32 {
-		for y := range h {
-			s = s.Add(loadBytes(a, y*as+x).SumOf8AbsDiff(loadBytes(b, y*bs+x)))
-		}
-	}
-	for ; x+16 <= w; x += 16 {
-		for y := 0; y < h; y += 2 {
-			s = s.Add(twoRows(a, y*as+x, as).SumOf8AbsDiff(twoRows(b, y*bs+x, bs)))
-		}
-	}
-	s.StoreArray(&t)
-	sum := t[0] + t[1] + t[2] + t[3]
-	if x < w {
-		s = archsimd.Uint64x4{}
-		for y := 0; y < h; y += 2 {
-			s = s.Add(twoRows(a, y*as+x, as).SumOf8AbsDiff(twoRows(b, y*bs+x, bs)))
-		}
-		s.StoreArray(&t)
-		sum += t[0] + t[2]
-	}
-	archsimd.ClearAVXUpperBits()
-	return int32(sum)
-}
-
-func butterfly(a, b, c, d i16) (i16, i16, i16, i16) {
-	s, t, u, v := a.Add(b), a.Sub(b), c.Add(d), c.Sub(d)
-	return s.Add(u), t.Add(v), s.Sub(u), t.Sub(v)
-}
-
-func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if min(w, h) == 4 {
-		return satdScalar(a, as, b, bs, w, h)
-	}
-	one := splat(1)
-	sum := int32(0)
-	for x := 0; x < w; x += 16 {
-		var s i32
-		for y := 0; y < h; y += 8 {
-			p, q := a[y*as+x:], b[y*bs+x:]
-			d := func(i int) i16 { return load(p, i*as).Sub(load(q, i*bs)) }
-			d0, d1, d2, d3 := butterfly(d(0), d(1), d(2), d(3))
-			d4, d5, d6, d7 := butterfly(d(4), d(5), d(6), d(7))
-			d0, d1, d2, d3, d4, d5, d6, d7 = turn8x8(d0.Add(d4), d1.Add(d5), d2.Add(d6), d3.Add(d7), d0.Sub(d4), d1.Sub(d5), d2.Sub(d6), d3.Sub(d7))
-			d0, d1, d2, d3 = butterfly(d0, d1, d2, d3)
-			d4, d5, d6, d7 = butterfly(d4, d5, d6, d7)
-			// The last step makes a+b and a-b, whose magnitudes add up to
-			// twice the larger one of a and b.
-			s = s.Add(d0.Abs().Max(d4.Abs()).Add(d1.Abs().Max(d5.Abs())).DotProductPairs(one)).
-				Add(d2.Abs().Max(d6.Abs()).Add(d3.Abs().Max(d7.Abs())).DotProductPairs(one))
-		}
-		var t [8]int32
-		s.StoreArray(&t)
-		sum += t[0] + t[1] + t[2] + t[3]
-		if x+16 <= w {
-			sum += t[4] + t[5] + t[6] + t[7]
-		}
-	}
-	archsimd.ClearAVXUpperBits()
-	return (sum + 1) >> 1
-}
-
-func averageVector(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w, h int) {
-	x := 0
-	for ; x+32 <= w; x += 32 {
-		for y := range h {
-			loadBytes(a, y*as+x).Average(loadBytes(b, y*bs+x)).StoreArray((*[32]uint8)(dst[y*ds+x:]))
-		}
-	}
-	for ; x < w; x += 16 {
-		for y := 0; y < h; y += 2 {
-			v := twoRows(a, y*as+x, as).Average(twoRows(b, y*bs+x, bs))
-			if x+16 <= w {
-				v.GetLo().StoreArray((*[16]uint8)(dst[y*ds+x:]))
-				v.GetHi().StoreArray((*[16]uint8)(dst[(y+1)*ds+x:]))
-				continue
-			}
-			var t [4]uint64
-			v.ReshapeToUint64s().StoreArray(&t)
-			*(*uint64)(unsafe.Pointer((*[8]uint8)(dst[y*ds+x:]))) = t[0]
-			*(*uint64)(unsafe.Pointer((*[8]uint8)(dst[(y+1)*ds+x:]))) = t[2]
-		}
-	}
-	archsimd.ClearAVXUpperBits()
 }
 
 func residualVector(res *[4]fdct.Lanes, src []uint8, ss int, pred []uint8, ps, n int) int32 {

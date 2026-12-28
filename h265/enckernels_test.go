@@ -35,20 +35,7 @@ func TestEncKernels(t *testing.T) {
 	for range 3000 {
 		fill(p)
 		fill(q)
-		w, h := 8*(1+r.IntN(8)), 8*(1+r.IntN(8))
 		a, b := p[r.IntN(20):], q[r.IntN(20):]
-		check("sad", plain.sad(a, stride, b, stride, w, h) == fast.sad(a, stride, b, stride, w, h))
-		check("satd", plain.satd(a, stride, b, stride, w, h) == fast.satd(a, stride, b, stride, w, h))
-		check("satd4", plain.satd(a, stride, b, stride, 4, 4) == fast.satd(a, stride, b, stride, 4, 4))
-		check("sad 4x8", plain.sad(a, stride, b, stride, 4, 8) == fast.sad(a, stride, b, stride, 4, 8))
-		check("sad 8x4", plain.sad(a, stride, b, stride, 8, 4) == fast.sad(a, stride, b, stride, 8, 4))
-		check("satd 4x8", plain.satd(a, stride, b, stride, 4, 8) == fast.satd(a, stride, b, stride, 4, 8))
-		check("satd 8x4", plain.satd(a, stride, b, stride, 8, 4) == fast.satd(a, stride, b, stride, 8, 4))
-		m, n := make([]uint8, 64*64), make([]uint8, 64*64)
-		plain.average(m, 64, a, stride, b, stride, w, h)
-		fast.average(n, 64, a, stride, b, stride, w, h)
-		check("average", slices.Equal(m, n))
-
 		size := 4 << r.IntN(4)
 		var res, out [4]fdct.Lanes
 		check("residual", plain.residual(&res, a, stride, b, stride, size) == fast.residual(&out, a, stride, b, stride, size))
@@ -77,7 +64,7 @@ func TestEncKernels(t *testing.T) {
 		check("half", slices.Equal(f[0], g[0]) && slices.Equal(f[1], g[1]) && slices.Equal(f[2], g[2]))
 
 		var s, u [5]tally
-		w, h = 1+r.IntN(64), 1+r.IntN(64)
+		w, h := 1+r.IntN(64), 1+r.IntN(64)
 		d := [4]int{1, stride, stride + 1, stride - 1}[r.IntN(4)]
 		plain.sort(&s, a, stride, q, 2*stride, stride, d, w, h)
 		fast.sort(&u, a, stride, q, 2*stride, stride, d, w, h)

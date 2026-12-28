@@ -456,3 +456,74 @@ func filterDown(dst []uint8, ds int, src []uint8, o, stride, h int, t *taps) {
 	}
 	archsimd.ClearAVXUpperBits()
 }
+
+// rotate returns (a*p + b*q + round) >> shift.
+func rotate(a, b i16, p, q int16, round int32, shift uint64) i16 {
+	c := archsimd.BroadcastInt32x8(int32(q)<<16 | int32(uint16(p))).AsInt16x16()
+	r := archsimd.BroadcastInt32x8(round)
+	lo := a.InterleaveLoGrouped(b).DotProductPairs(c).Add(r).ShiftAllRight(shift)
+	hi := a.InterleaveHiGrouped(b).DotProductPairs(c).Add(r).ShiftAllRight(shift)
+	return lo.SaturateToInt16ConcatGrouped(hi)
+}
+
+// forwardStrip transforms the difference between four blocks in a row and
+// their prediction.
+func forwardStrip(src []uint8, ss int, pred []uint8, ps int, out *[stripLen]int16) {
+	if !hasAVX2 {
+		forwardStripScalar(src, ss, pred, ps, out)
+		return
+	}
+	row := func(i int) i16 { return widen(bytesAt(src, i*ss)).Sub(widen(bytesAt(pred, i*ps))) }
+	c0, c1, c2, c3 := transpose4(row(0), row(1), row(2), row(3))
+	a0, a1, a2, a3 := c0.Add(c3), c1.Add(c2), c1.Sub(c2), c0.Sub(c3)
+	r0, r1, r2, r3 := transpose4(a0.Add(a1).ShiftAllLeft(3), rotate(a2, a3, 2217, 5352, 1812, 9),
+		a0.Sub(a1).ShiftAllLeft(3), rotate(a2, a3, -5352, 2217, 937, 9))
+	a0, a1, a2, a3 = r0.Add(r3), r1.Add(r2), r1.Sub(r2), r0.Sub(r3)
+	seven := archsimd.BroadcastInt16x16(7)
+	put := func(i int, v i16) { v.StoreArray((*[16]int16)(out[16*i:])) }
+	put(0, a0.Add(a1).Add(seven).ShiftAllRight(4))
+	one := archsimd.BroadcastInt16x16(1).Add(a3.Equal(i16{}).ToInt16x16())
+	put(1, rotate(a2, a3, 2217, 5352, 12000, 16).Add(one))
+	put(2, a0.Sub(a1).Add(seven).ShiftAllRight(4))
+	put(3, rotate(a2, a3, -5352, 2217, 51000, 16))
+	archsimd.ClearAVXUpperBits()
+}
+
+// turnBlocks makes registers with one row each of four blocks from registers
+// with one block each, or the other way around.
+func turnBlocks(a, b, c, d i16) (i16, i16, i16, i16) {
+	p, q := a.AsInt64x4().InterleaveLoGrouped(b.AsInt64x4()), a.AsInt64x4().InterleaveHiGrouped(b.AsInt64x4())
+	r, s := c.AsInt64x4().InterleaveLoGrouped(d.AsInt64x4()), c.AsInt64x4().InterleaveHiGrouped(d.AsInt64x4())
+	return p.ConcatPermute128Scalars(0, 2, r).AsInt16x16(), q.ConcatPermute128Scalars(0, 2, s).AsInt16x16(),
+		p.ConcatPermute128Scalars(1, 3, r).AsInt16x16(), q.ConcatPermute128Scalars(1, 3, s).AsInt16x16()
+}
+
+// rankModes returns for each prediction of a block half of the sum of the
+// differences after a Hadamard transform.
+func rankModes(src []uint8, preds *[nPred + 2][16]uint8, out *[nPred + 2]int32) {
+	if !hasAVX2 {
+		rankModesScalar(src, preds, out)
+		return
+	}
+	var b [16]uint8
+	for j := range 4 {
+		*(*[4]uint8)(b[4*j:]) = *(*[4]uint8)(src[16*j:])
+	}
+	s := widen(&b)
+	ones := archsimd.BroadcastInt16x16(1)
+	for i := 0; i < len(preds); i += 4 {
+		q := (*[4][16]uint8)(preds[i:])
+		a, b, c, d := turnBlocks(s.Sub(widen(&q[0])), s.Sub(widen(&q[1])), s.Sub(widen(&q[2])), s.Sub(widen(&q[3])))
+		t, u, v, w := a.Add(b), a.Sub(b), c.Add(d), c.Sub(d)
+		a, b, c, d = transpose4(t.Add(v), u.Add(w), t.Sub(v), u.Sub(w))
+		t, u, v, w = a.Add(b), a.Sub(b), c.Add(d), c.Sub(d)
+		// The last step makes a+b and a-b, whose magnitudes add up to twice the
+		// larger one of a and b.
+		sum := t.Abs().Max(v.Abs()).Add(u.Abs().Max(w.Abs())).DotProductPairs(ones)
+		var r [8]int32
+		sum.StoreArray(&r)
+		o := (*[4]int32)(out[i:])
+		o[0], o[1], o[2], o[3] = r[0]+r[1], r[2]+r[3], r[4]+r[5], r[6]+r[7]
+	}
+	archsimd.ClearAVXUpperBits()
+}

@@ -102,6 +102,13 @@ type Options struct {
 	Ahead       int // frames to see before a decision
 	KeyInterval int
 
+	// Long is the length of groups that begin with their last frame, for
+	// formats that can send it ahead of time without showing it. The others
+	// refer to it. There are no B frames then.
+	Long int
+	// Around is how many frames After returns.
+	Around int
+
 	// Tree is how much to lower the quantizer where later frames profit.
 	Tree float32
 	// Spread, if it is not zero, is how much the quantizer follows the texture
@@ -123,7 +130,12 @@ type Lookahead struct {
 	since  int    // frames since the last key frame
 	slots  chan struct{}
 	reach  int
+	after  []*Frame
 }
+
+// After returns some of the frames that follow the group that Next returned,
+// if there is no cut in between.
+func (l *Lookahead) After() []*Frame { return l.after }
 
 // Init prepares a Lookahead for its first frame.
 func (l *Lookahead) Init(o Options) {
@@ -157,7 +169,7 @@ func (l *Lookahead) Push(f *Frame) {
 	l.count++
 	x := &lowres{w: f.W, h: f.H, ready: make(chan struct{}), done: make(chan struct{})}
 	x.users.Store(1)
-	f.look, f.tree = x, l.o.Tree
+	f.look, f.Tree = x, l.o.Tree
 	n := min(l.reach, len(l.recent))
 	past := make([]*lowres, n) // nearest first
 	for i := range past {
@@ -500,6 +512,9 @@ func (l *Lookahead) Next(flush bool) []*Frame {
 			break
 		}
 	}
+	if l.o.Long > 1 {
+		return l.long(limit)
+	}
 	n := l.group(limit)
 	g := l.queue[:n:n]
 	l.since += n
@@ -524,6 +539,37 @@ func (l *Lookahead) Next(flush bool) []*Frame {
 	l.plan(prev, g)
 	prev.look.release()
 	return out
+}
+
+// long returns a group of up to n frames whose last one comes first.
+func (l *Lookahead) long(n int) []*Frame {
+	n = min(n, l.o.Long)
+	g := l.queue[:n:n]
+	l.since += n
+	for _, f := range g {
+		f.Kind, f.Refer = KindP, true
+	}
+	prev := l.anchor
+	prev.look.users.Add(1)
+	l.settle(n)
+	l.plan(prev, g)
+	prev.look.release()
+	if n > 1 {
+		g[n-1].Early = true
+	}
+	// Frames that go on from the last one without a cut help to filter it.
+	l.after = l.after[:0]
+	for i, f := range l.queue {
+		before := g[n-1]
+		if i > 0 {
+			before = l.queue[i-1]
+		}
+		if f.Force || l.cut(f, before, 1) || i == l.o.Around {
+			break
+		}
+		l.after = append(l.after, f)
+	}
+	return append([]*Frame{g[n-1]}, g[:n-1]...)
 }
 
 // settle removes frames from the queue. The last one is the next anchor.
@@ -603,7 +649,12 @@ func (l *Lookahead) plan(prev *Frame, group []*Frame) {
 	}
 	// Groups after the ones that are decided have the usual length.
 	ends := []int{0}
-	if have > 1 {
+	if l.o.Long > 1 {
+		// Each frame follows the one before.
+		for i := 1; i < have; i++ {
+			ends = append(ends, i)
+		}
+	} else if have > 1 {
 		ends = append(ends, have-1)
 	}
 	for i := have - 1; i < limit-1; {
@@ -694,7 +745,7 @@ func (f *Frame) Quantizers(qp float64) []int8 {
 		v := float32(qp) + textureShare*x.adjust[i]
 		if x.tree[i] > 0 {
 			own := float32(x.intra[i]) * x.scale[i]
-			v -= f.tree * log2(1+x.tree[i]/own)
+			v -= f.Tree * log2(1+x.tree[i]/own)
 		}
 		q[i] = int8(min(max(int(v+100.5)-100, 1), 51))
 	}
