@@ -172,8 +172,7 @@ func (x *Reader) line() (string, error) {
 	return string(b[:len(b)-1]), nil
 }
 
-// Next returns the next frame, or io.EOF after the last one. Every frame is a
-// key frame.
+// Next returns the next frame, or io.EOF after the last one.
 func (x *Reader) Next() (*vid.Frame, error) {
 	line, err := x.line()
 	if err != nil {
@@ -229,7 +228,7 @@ func (x *Reader) Next() (*vid.Frame, error) {
 		}
 		return nil, err
 	}
-	f := &vid.Frame{Image: m, PTS: h.time(x.n), Duration: h.time(x.n+1) - h.time(x.n), Key: true}
+	f := &vid.Frame{Image: m, PTS: h.time(x.n), Duration: h.time(x.n+1) - h.time(x.n)}
 	f.OnRelease = func() { x.pool = append(x.pool, m) }
 	x.n++
 	return f, nil

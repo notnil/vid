@@ -570,39 +570,8 @@ func (c *recon[T]) intra8(w *worker, p, o, stride int) {
 					e[17+k] = e[16]
 				}
 			}
-			for k := 10; k < 24; k++ {
-				f[k] = (e[k-1] + 2*e[k] + e[k+1] + 2) >> 2
-			}
-			f[24] = (e[23] + 3*e[24] + 2) >> 2
-			if hasCorner {
-				f[9] = (e[8] + 2*e[9] + e[10] + 2) >> 2
-			} else {
-				f[9] = (3*e[9] + e[10] + 2) >> 2
-			}
 		}
-		if hasCorner {
-			switch {
-			case hasUp && hasLeft:
-				f[8] = (e[7] + 2*e[8] + e[9] + 2) >> 2
-			case hasUp:
-				f[8] = (3*e[8] + e[9] + 2) >> 2
-			case hasLeft:
-				f[8] = (3*e[8] + e[7] + 2) >> 2
-			default:
-				f[8] = e[8]
-			}
-		}
-		if hasLeft {
-			for k := 1; k < 7; k++ {
-				f[k] = (e[k-1] + 2*e[k] + e[k+1] + 2) >> 2
-			}
-			f[0] = (3*e[0] + e[1] + 2) >> 2
-			if hasCorner {
-				f[7] = (e[6] + 2*e[7] + e[8] + 2) >> 2
-			} else {
-				f[7] = (e[6] + 3*e[7] + 2) >> 2
-			}
-		}
+		filterEdge(&f, &e, hasLeft, hasUp, hasCorner)
 		mode := int(w.modes[at(2*x, 2*y)])
 		dst := s[q:]
 		predict8(dst, stride, &f, mode, hasLeft, hasUp, c.depth[min(p, 1)])
@@ -614,6 +583,44 @@ func (c *recon[T]) intra8(w *worker, p, o, stride int) {
 			losslessBlock(dst, stride, b[:], 8, mode)
 		} else if w.coded[p]>>(4*i)&1 != 0 {
 			c.idct8(dst, stride, b, top)
+		}
+	}
+}
+
+// filterEdge smooths the samples around an 8x8 block.
+func filterEdge(f, e *[25]int32, hasLeft, hasUp, hasCorner bool) {
+	if hasUp {
+		for k := 10; k < 24; k++ {
+			f[k] = (e[k-1] + 2*e[k] + e[k+1] + 2) >> 2
+		}
+		f[24] = (e[23] + 3*e[24] + 2) >> 2
+		if hasCorner {
+			f[9] = (e[8] + 2*e[9] + e[10] + 2) >> 2
+		} else {
+			f[9] = (3*e[9] + e[10] + 2) >> 2
+		}
+	}
+	if hasCorner {
+		switch {
+		case hasUp && hasLeft:
+			f[8] = (e[7] + 2*e[8] + e[9] + 2) >> 2
+		case hasUp:
+			f[8] = (3*e[8] + e[9] + 2) >> 2
+		case hasLeft:
+			f[8] = (3*e[8] + e[7] + 2) >> 2
+		default:
+			f[8] = e[8]
+		}
+	}
+	if hasLeft {
+		for k := 1; k < 7; k++ {
+			f[k] = (e[k-1] + 2*e[k] + e[k+1] + 2) >> 2
+		}
+		f[0] = (3*e[0] + e[1] + 2) >> 2
+		if hasCorner {
+			f[7] = (e[6] + 2*e[7] + e[8] + 2) >> 2
+		} else {
+			f[7] = (e[6] + 3*e[7] + 2) >> 2
 		}
 	}
 }
