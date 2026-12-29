@@ -60,8 +60,11 @@ func twoRows(p []uint8, o, stride int) u8 {
 		SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Pointer(&p[o+stride]))))
 }
 
+// fits tells if all lines of a block can be loaded 16 samples at a time.
+func fits(p []uint8, stride, w, h int) bool { return (h-1)*stride+(w+15)&^15 <= len(p) }
+
 func sadVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if w < 8 {
+	if w < 8 || !fits(a, as, w, h) || !fits(b, bs, w, h) {
 		return sadScalar(a, as, b, bs, w, h)
 	}
 	var s archsimd.Uint64x4
@@ -125,6 +128,9 @@ func satd4(a []uint8, as int, b []uint8, bs int, w, h int) (sum int32) {
 }
 
 func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
+	if !fits(a, as, w, h) || !fits(b, bs, w, h) {
+		return satdScalar(a, as, b, bs, w, h)
+	}
 	if min(w, h) == 4 {
 		return satd4(a, as, b, bs, w, h)
 	}
@@ -157,6 +163,10 @@ func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 }
 
 func averageVector(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w, h int) {
+	if !fits(a, as, w, h) || !fits(b, bs, w, h) {
+		averageScalar(dst, ds, a, as, b, bs, w, h)
+		return
+	}
 	x := 0
 	for ; x+32 <= w; x += 32 {
 		for y := range h {
@@ -181,7 +191,7 @@ func averageVector(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w,
 }
 
 func sseVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if w < 8 {
+	if w < 8 || !fits(a, as, w, h) || !fits(b, bs, w, h) {
 		return sseScalar(a, as, b, bs, w, h)
 	}
 	var s, l i32

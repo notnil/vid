@@ -51,3 +51,34 @@ func TestKernels(t *testing.T) {
 		check("average", slices.Equal(m, n))
 	}
 }
+
+// TestTight has blocks that end where their slices end.
+func TestTight(t *testing.T) {
+	plain, fast := Scalar(), New()
+	r := rand.New(rand.NewPCG(7, 8))
+	for _, size := range [][2]int{{4, 4}, {4, 8}, {8, 4}, {8, 8}, {8, 16}, {16, 8}, {16, 16}, {24, 24}, {32, 32}, {64, 64}} {
+		w, h := size[0], size[1]
+		a, b := make([]uint8, w*h), make([]uint8, w*h)
+		for i := range a {
+			a[i], b[i] = uint8(r.Uint32()), uint8(r.Uint32())
+		}
+		if plain.SAD(a, w, b, w, w, h) != fast.SAD(a, w, b, w, w, h) {
+			t.Errorf("sad %dx%d differs", w, h)
+		}
+		if plain.SATD(a, w, b, w, w, h) != fast.SATD(a, w, b, w, w, h) {
+			t.Errorf("satd %dx%d differs", w, h)
+		}
+		if w%8 != 0 || h%8 != 0 {
+			continue
+		}
+		if plain.SSE(a, w, b, w, w, h) != fast.SSE(a, w, b, w, w, h) {
+			t.Errorf("sse %dx%d differs", w, h)
+		}
+		m, n := make([]uint8, w*h), make([]uint8, w*h)
+		plain.Average(m, w, a, w, b, w, w, h)
+		fast.Average(n, w, a, w, b, w, w, h)
+		if !slices.Equal(m, n) {
+			t.Errorf("average %dx%d differs", w, h)
+		}
+	}
+}
