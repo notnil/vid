@@ -133,7 +133,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		return nil, err
 	}
 	e.look.Init(look.Options{Workers: e.frames, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8, Spread: 1.3})
-	e.rate = look.Rate{Base: float64(o.Quality) + offsetAll, B: 1.5, BRef: 1, Bitrate: float64(o.Bitrate), Max: 51 + offsetAll,
+	e.rate = look.Rate{Base: float64(o.Quality) + offsetAll, B: 0.7, Bitrate: float64(o.Bitrate), Max: 51 + offsetAll,
 		FrameRate: float64(o.RateNum) / float64(o.RateDen), Direct: o.LowLatency}
 	e.delay = time.Duration(e.sps.reorder) * time.Second * time.Duration(o.RateDen) / time.Duration(o.RateNum)
 	return e, nil

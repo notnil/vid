@@ -40,7 +40,6 @@ type encWorker struct {
 	refs    [2][]*surface
 	hints   [2][]look.MV
 	targets []int8
-	sliceQP int
 
 	qp     int
 	sc     *scales
@@ -95,7 +94,6 @@ func (x *encWorker) begin(j *job, first *encWorker) {
 		x.recon.share(first.recon)
 	}
 	x.src, x.refs, x.targets = j.src, j.refs, j.qps
-	x.sliceQP = j.h.qp
 	for l := range x.hints {
 		x.hints[l] = hintsOf(j, l)
 	}

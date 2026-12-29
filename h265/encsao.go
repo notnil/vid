@@ -112,10 +112,10 @@ func (x *encWorker) chooseOffsets(row int) {
 	}
 	alone, merge := flag(ctxSaoMerge)
 	off, on := flag(ctxSaoType)
-	sc := &scalesAt[x.sliceQP]
 	const most = mostOffset
 	st := &x.stats
 	for col := range x.sps.ctbW {
+		sc := &scalesAt[x.meanQP(col, row)]
 		for c := range st {
 			x.measure(&st[c], c, col, row)
 		}
@@ -169,6 +169,20 @@ func (x *encWorker) chooseOffsets(row int) {
 		}
 		x.sao[rs] = own
 	}
+}
+
+// meanQP returns the average quantizer of a coding tree block.
+func (x *encWorker) meanQP(col, row int) int {
+	n := 1 << (x.sps.ctb - 3)
+	x1, y1 := min((col+1)*n, x.w8), min((row+1)*n, len(x.qps)/x.w8)
+	sum, count := 0, 0
+	for y := row * n; y < y1; y++ {
+		for _, q := range x.qps[y*x.w8:][col*n : x1] {
+			sum += int(q)
+			count++
+		}
+	}
+	return (sum + count/2) / max(count, 1)
 }
 
 // measure gathers the statistics of a coding tree block.

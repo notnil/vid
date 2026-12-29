@@ -38,8 +38,8 @@ type scales struct {
 }
 
 const (
-	lambdaScale  = 0.1  // price of a bit in squared quantizer steps
-	chromaWeight = 1.25 // of errors in chroma against those in luma
+	lambdaScale  = 0.07 // price of a bit in squared quantizer steps
+	chromaWeight = 1.6  // of errors in chroma against those in luma
 )
 
 var scalesAt = func() (t [52]scales) {
