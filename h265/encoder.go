@@ -64,11 +64,11 @@ var efforts = [10]tuning{
 	2: {refs: 1, span: 4, half: 1, quarter: 1, merge: 2, bframes: 3, ahead: 20, step: 8, modes: 1, settle: 1, once: true, usual: 0.7, deeper: 1, offsets: 1},
 	3: {refs: 1, span: 6, half: 2, quarter: 1, merge: 3, bframes: 3, ahead: 25, step: 4, modes: 1, settle: 1, once: true, usual: 0.6, deeper: 2, offsets: 2},
 	4: {refs: 2, span: 6, half: 2, quarter: 2, merge: 3, bframes: 3, ahead: 30, step: 4, modes: 1, settle: 1, once: true, usual: 0.4, deeper: 2, offsets: 2},
-	5: {refs: 2, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 1, offsets: 2, splitTx: true},
-	6: {refs: 3, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 0.5, offsets: 2, splitTx: true, rect: true},
-	7: {refs: 3, span: 12, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 50, step: 4, modes: 3, settle: 0.05, offsets: 2, splitTx: true, rect: true, skipTx: true},
-	8: {refs: 4, span: 16, half: 3, quarter: 3, merge: 5, bframes: 3, ahead: 60, step: 4, modes: 4, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true},
-	9: {refs: 6, span: 24, half: 4, quarter: 4, merge: 5, bframes: 3, ahead: 60, step: 2, modes: 6, offsets: 2, splitTx: true, rect: true, skipTx: true, allRefs: true},
+	5: {refs: 2, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 1, offsets: 2, splitTx: true, rect: 4},
+	6: {refs: 3, span: 8, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 40, step: 4, modes: 2, settle: 0.5, offsets: 2, splitTx: true, rect: 3},
+	7: {refs: 3, span: 12, half: 2, quarter: 2, merge: 5, bframes: 3, ahead: 50, step: 4, modes: 3, settle: 0.05, offsets: 2, splitTx: true, rect: 3, skipTx: true},
+	8: {refs: 4, span: 16, half: 3, quarter: 3, merge: 5, bframes: 3, ahead: 60, step: 4, modes: 4, offsets: 2, splitTx: true, rect: 3, skipTx: true, allRefs: true},
+	9: {refs: 6, span: 24, half: 4, quarter: 4, merge: 5, bframes: 3, ahead: 60, step: 2, modes: 6, offsets: 2, splitTx: true, rect: 3, skipTx: true, allRefs: true},
 }
 
 // Encoder is an H.265 encoder for the Main profile, which has 4:2:0 color and

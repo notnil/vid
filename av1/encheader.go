@@ -174,7 +174,11 @@ func (h *frameHeader) write(w *bitWriter, s *seqHeader, pairs bool) {
 			w.flag(true) // new values
 		}
 		for i := range h.seg {
-			w.delta(h.seg[i].deltaQ, 9)
+			// The last segment with a value, if only zero, ends the list.
+			v := h.seg[i].deltaQ
+			if w.flag(v != 0 || i == h.segLast) {
+				w.uint(v&(1<<9-1), 9)
+			}
 			w.uint(0, 7)
 		}
 	}

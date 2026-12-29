@@ -16,7 +16,7 @@ type tuning struct {
 	bframes       int
 	ahead         int // frames that the lookahead sees
 
-	rect    bool // units in two halves
+	rect    int  // log of the size from which halves are tried, or 0
 	allRefs bool // look at all references for small units too
 	splitTx bool // try four transforms in a unit
 	skipTx  bool // try blocks without a transform
@@ -351,7 +351,7 @@ func (x *encWorker) searchUnit(n *node, b area, lg, depth int, inter float32, li
 		bits -= x.p.bin[ctxPart][1]
 	}
 	best = min(best, c)
-	if !x.tune.rect || n.unit.skip || float32(best) < 0.1*float32(b.w*b.h)*x.sc.step[0] {
+	if x.tune.rect == 0 || lg < x.tune.rect || n.unit.skip || float32(best) < 0.1*float32(b.w*b.h)*x.sc.step[0] {
 		return best
 	}
 	for _, shape := range [2]int{part2NxN, partNx2N} {
@@ -373,6 +373,9 @@ func (x *encWorker) searchUnit(n *node, b area, lg, depth int, inter float32, li
 			}
 			u.preds[i] = q
 			total += c
+			if total >= best+best>>4 {
+				break
+			}
 			fill(x.motion, x.w4, a.x>>2, a.y>>2, pw>>2, ph>>2, q.motion)
 		}
 		if total >= best+best>>4 || u.preds[0].motion == u.preds[1].motion {

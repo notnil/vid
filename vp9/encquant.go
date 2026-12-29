@@ -83,11 +83,7 @@ func magnitude(v float32) float32 { return math.Float32frombits(math.Float32bits
 // and returns their number, up to the last that is not zero, and the cost
 // relative to the error of dropping them all.
 func (q *quantScratch) quantize(tokens *[6][6]tokenCost, order []unitStep, co []float32, plane, ctx int, sc *scales) (int, float32) {
-	// The choice between levels takes errors for smaller than they are, so more
-	// of the small levels go: noise that is coded once comes back in later
-	// pictures.
-	real := sc.inv[plane]
-	inv := real * 0.8
+	inv := sc.inv[plane]
 	most := len(order) - 1
 	near := q.near[:most]
 	fdct.Levels(near, co[:most], sc.ac[plane])
@@ -163,7 +159,7 @@ func (q *quantScratch) quantize(tokens *[6][6]tokenCost, order []unitStep, co []
 		} else if e := lost(v - 1); float32(e*inv)+t.value(v-1) < j {
 			pick, dist = v-1, e
 		}
-		cost += t.value(pick) + float32(dist*real)
+		cost += t.value(pick) + float32(dist*inv)
 		cache[pos] = levelOf[classes[min(pick, smallLevels)]]
 		q.out[i&1023] = int16((pick ^ neg) - neg)
 		step = sc.step[plane][1]
