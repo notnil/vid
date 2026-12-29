@@ -173,11 +173,8 @@ const (
 	tapeShift  = 10
 )
 
-// Marks.
-const (
-	markFilter = iota
-	markRestore
-)
+// markFilter is where the directional filter of a superblock goes.
+const markFilter = 0
 
 const cdfValues = int(unsafe.Sizeof(cdfs{}) / 2)
 
@@ -261,50 +258,3 @@ func (e *symEncoder) play(t tape, c *cdfs, fill func(kind, at int)) {
 	}
 }
 
-// uniform writes a value below n with a truncated binary code.
-func (e *symEncoder) uniform(v, n int) {
-	l := bits.Len(uint(n))
-	m := 1<<l - n
-	if v < m {
-		e.bits(uint32(v), l-1)
-		return
-	}
-	e.bits(uint32((v+m)>>1), l-1)
-	e.bits(uint32((v+m)&1), 1)
-}
-
-func recenter(r, v int) int {
-	switch {
-	case v > 2*r:
-		return v
-	case v >= r:
-		return (v - r) << 1
-	}
-	return (r-v)<<1 - 1
-}
-
-// subexp is the counterpart of that of the decoder.
-func (e *symEncoder) subexp(v, ref, n, k int) {
-	if 2*ref <= n {
-		v = recenter(ref, v)
-	} else {
-		v = recenter(n-1-ref, n-1-v)
-	}
-	if v < 1<<k {
-		e.bits(0, 1)
-		e.bits(uint32(v), k)
-		return
-	}
-	e.bits(1, 1)
-	switch {
-	case v < 2<<k:
-		e.bits(0, 1)
-		e.bits(uint32(v-1<<k), k)
-	case v < 4<<k:
-		e.bits(2, 2)
-		e.bits(uint32(v-2<<k), k+1)
-	default:
-		e.bits(3, 2)
-		e.bits(uint32(v-4<<k), k+2)
-	}
-}

@@ -57,15 +57,15 @@ type EncoderOptions struct {
 // offsetAll brings sizes near the ones that other encoders have for the same
 // constant rate factor. The lookahead makes up for it, as it only lowers
 // quantizers.
-const offsetAll = 5.0
+const offsetAll = 8.5
 
 var efforts = [10]tuning{
-	1: {refs: 1, span: 2, half: 1, quarter: 1, bframes: 0, ahead: 10},
-	2: {refs: 1, span: 4, half: 1, quarter: 1, bframes: 3, ahead: 20},
-	3: {refs: 1, span: 6, half: 2, quarter: 2, small: true, bframes: 3, ahead: 25},
-	4: {refs: 2, span: 8, half: 2, quarter: 2, small: true, bframes: 3, ahead: 30},
-	5: {refs: 2, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
-	6: {refs: 3, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
+	1: {refs: 1, noise: 3, span: 2, half: 1, quarter: 1, bframes: 0, ahead: 10},
+	2: {refs: 1, noise: 3, span: 4, half: 1, quarter: 1, bframes: 3, ahead: 20},
+	3: {refs: 1, noise: 3, span: 6, half: 2, quarter: 2, small: true, bframes: 3, ahead: 25},
+	4: {refs: 2, noise: 1, span: 8, half: 2, quarter: 2, small: true, bframes: 3, ahead: 30},
+	5: {refs: 2, noise: 1, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
+	6: {refs: 3, noise: 1, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
 	7: {refs: 4, span: 12, half: 2, quarter: 3, small: true, rate: 2, trellis: 2, bframes: 3, ahead: 50},
 	8: {refs: 6, span: 16, half: 3, quarter: 3, small: true, rate: 3, trellis: 2, bframes: 3, ahead: 60},
 	9: {refs: 12, span: 24, half: 4, quarter: 4, small: true, rate: 4, trellis: 2, bframes: 3, ahead: 60},
@@ -134,7 +134,7 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 	if o.Bitrate > 0 {
 		e.o.Workers = min(e.o.Workers, look.RateLag)
 	}
-	e.look.Init(look.Options{Workers: e.o.Workers, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8})
+	e.look.Init(look.Options{Workers: e.o.Workers, BFrames: e.tune.bframes, Ahead: e.tune.ahead, KeyInterval: o.KeyInterval, Tree: 1.8, Spread: 1.6})
 	e.rate = look.Rate{Base: float64(o.Quality) + offsetAll, B: 1.5, BRef: 1, Bitrate: float64(o.Bitrate), Max: 51 + offsetAll,
 		FrameRate: float64(o.RateNum) / float64(o.RateDen), Direct: o.LowLatency}
 	e.delay = time.Duration(e.sps.reorder) * time.Second * time.Duration(o.RateDen) / time.Duration(o.RateNum)

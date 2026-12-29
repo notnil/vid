@@ -124,7 +124,7 @@ func (x *encWorker) macroblock() {
 	t.choice = skip
 	t.qp = x.worker.qp
 	t.y, t.c = x.predY, x.predC
-	if x.onlyNoise(&t.y, &t.c) {
+	if x.tune.noise > 0 && x.onlyNoise(&t.y, &t.c) {
 		t.cost = 0
 		x.keep(t)
 		x.emit()

@@ -106,16 +106,12 @@ func newEncWorker(e *Encoder) *encWorker {
 
 // superblock chooses how to code a superblock and records it.
 func (x *encWorker) superblock() {
-	t := &x.tile
 	x.levels = x.levels[:0]
 	var saved edges
 	x.saveEdges(&saved, 16)
 	x.region(bl64x64, hasTR, never)
 	x.restoreEdges(&saved, 16)
 	x.unmarked = true
-	if t.d.restore {
-		x.taper.mark(markRestore, t.by>>4*t.d.w64+t.bx>>4)
-	}
 	x.writeRegion(bl64x64, hasTR)
 }
 
