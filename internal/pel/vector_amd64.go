@@ -29,6 +29,29 @@ func load(p []uint8, o int) i16 {
 	return archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Pointer(&p[o]))).ExtendToUint16().BitsToInt16()
 }
 
+// Other goroutines may be writing the samples right of a narrow block, so the
+// functions below do not read them, even if nothing would use the values.
+
+func eight(p []uint8, o int) archsimd.Uint8x16 {
+	return archsimd.BroadcastUint64x2(*(*uint64)(unsafe.Pointer((*[8]uint8)(p[o:])))).ReshapeToUint8s()
+}
+
+func four(p []uint8, o int) archsimd.Uint8x16 {
+	return archsimd.BroadcastUint32x4(*(*uint32)(unsafe.Pointer((*[4]uint8)(p[o:])))).ReshapeToUint8s()
+}
+
+// diff returns the differences of the first 4, 8 or 16 samples from p[o] and
+// q[u] on. The other values have no meaning.
+func diff(p []uint8, o int, q []uint8, u, n int) i16 {
+	if n >= 16 {
+		return load(p, o).Sub(load(q, u))
+	}
+	if n >= 8 {
+		return eight(p, o).ExtendToUint16().BitsToInt16().Sub(eight(q, u).ExtendToUint16().BitsToInt16())
+	}
+	return four(p, o).ExtendToUint16().BitsToInt16().Sub(four(q, u).ExtendToUint16().BitsToInt16())
+}
+
 func loadBytes(p []uint8, o int) u8 {
 	_ = p[o+31]
 	return archsimd.LoadUint8x32Array((*[32]uint8)(unsafe.Pointer(&p[o])))
@@ -60,11 +83,13 @@ func twoRows(p []uint8, o, stride int) u8 {
 		SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Pointer(&p[o+stride]))))
 }
 
-// fits tells if all lines of a block can be loaded 16 samples at a time.
-func fits(p []uint8, stride, w, h int) bool { return (h-1)*stride+(w+15)&^15 <= len(p) }
+// twoHalves is twoRows for lines of 8 samples.
+func twoHalves(p []uint8, o, stride int) u8 {
+	return u8{}.SetLo(eight(p, o)).SetHi(eight(p, o+stride))
+}
 
 func sadVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if w < 8 || !fits(a, as, w, h) || !fits(b, bs, w, h) {
+	if w < 8 {
 		return sadScalar(a, as, b, bs, w, h)
 	}
 	var s archsimd.Uint64x4
@@ -85,7 +110,7 @@ func sadVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 	if x < w {
 		s = archsimd.Uint64x4{}
 		for y := 0; y < h; y += 2 {
-			s = s.Add(twoRows(a, y*as+x, as).SumOf8AbsDiff(twoRows(b, y*bs+x, bs)))
+			s = s.Add(twoHalves(a, y*as+x, as).SumOf8AbsDiff(twoHalves(b, y*bs+x, bs)))
 		}
 		s.StoreArray(&t)
 		sum += t[0] + t[2]
@@ -106,7 +131,7 @@ func satd4(a []uint8, as int, b []uint8, bs int, w, h int) (sum int32) {
 		var s i32
 		for y := 0; y < h; y += 4 {
 			p, q := a[y*as+x:], b[y*bs+x:]
-			d := func(i int) i16 { return load(p, i*as).Sub(load(q, i*bs)) }
+			d := func(i int) i16 { return diff(p, i*as, q, i*bs, w-x) }
 			r0, r1, r2, r3 := butterfly(d(0), d(1), d(2), d(3))
 			a0, a1 := r0.InterleaveLoGrouped(r1).AsInt32x8(), r0.InterleaveHiGrouped(r1).AsInt32x8()
 			a2, a3 := r2.InterleaveLoGrouped(r3).AsInt32x8(), r2.InterleaveHiGrouped(r3).AsInt32x8()
@@ -128,9 +153,6 @@ func satd4(a []uint8, as int, b []uint8, bs int, w, h int) (sum int32) {
 }
 
 func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if !fits(a, as, w, h) || !fits(b, bs, w, h) {
-		return satdScalar(a, as, b, bs, w, h)
-	}
 	if min(w, h) == 4 {
 		return satd4(a, as, b, bs, w, h)
 	}
@@ -140,7 +162,7 @@ func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 		var s i32
 		for y := 0; y < h; y += 8 {
 			p, q := a[y*as+x:], b[y*bs+x:]
-			d := func(i int) i16 { return load(p, i*as).Sub(load(q, i*bs)) }
+			d := func(i int) i16 { return diff(p, i*as, q, i*bs, w-x) }
 			d0, d1, d2, d3 := butterfly(d(0), d(1), d(2), d(3))
 			d4, d5, d6, d7 := butterfly(d(4), d(5), d(6), d(7))
 			d0, d1, d2, d3, d4, d5, d6, d7 = turn8x8(d0.Add(d4), d1.Add(d5), d2.Add(d6), d3.Add(d7), d0.Sub(d4), d1.Sub(d5), d2.Sub(d6), d3.Sub(d7))
@@ -163,26 +185,23 @@ func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 }
 
 func averageVector(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w, h int) {
-	if !fits(a, as, w, h) || !fits(b, bs, w, h) {
-		averageScalar(dst, ds, a, as, b, bs, w, h)
-		return
-	}
 	x := 0
 	for ; x+32 <= w; x += 32 {
 		for y := range h {
 			loadBytes(a, y*as+x).Average(loadBytes(b, y*bs+x)).StoreArray((*[32]uint8)(dst[y*ds+x:]))
 		}
 	}
-	for ; x < w; x += 16 {
+	for ; x+16 <= w; x += 16 {
 		for y := 0; y < h; y += 2 {
 			v := twoRows(a, y*as+x, as).Average(twoRows(b, y*bs+x, bs))
-			if x+16 <= w {
-				v.GetLo().StoreArray((*[16]uint8)(dst[y*ds+x:]))
-				v.GetHi().StoreArray((*[16]uint8)(dst[(y+1)*ds+x:]))
-				continue
-			}
+			v.GetLo().StoreArray((*[16]uint8)(dst[y*ds+x:]))
+			v.GetHi().StoreArray((*[16]uint8)(dst[(y+1)*ds+x:]))
+		}
+	}
+	if x < w {
+		for y := 0; y < h; y += 2 {
 			var t [4]uint64
-			v.ReshapeToUint64s().StoreArray(&t)
+			twoHalves(a, y*as+x, as).Average(twoHalves(b, y*bs+x, bs)).ReshapeToUint64s().StoreArray(&t)
 			*(*uint64)(unsafe.Pointer((*[8]uint8)(dst[y*ds+x:]))) = t[0]
 			*(*uint64)(unsafe.Pointer((*[8]uint8)(dst[(y+1)*ds+x:]))) = t[2]
 		}
@@ -191,7 +210,7 @@ func averageVector(dst []uint8, ds int, a []uint8, as int, b []uint8, bs int, w,
 }
 
 func sseVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
-	if w < 8 || !fits(a, as, w, h) || !fits(b, bs, w, h) {
+	if w < 8 {
 		return sseScalar(a, as, b, bs, w, h)
 	}
 	var s, l i32
@@ -204,7 +223,7 @@ func sseVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 	}
 	if x+8 <= w {
 		for y := range h {
-			d := load(a, y*as+x).Sub(load(b, y*bs+x))
+			d := diff(a, y*as+x, b, y*bs+x, 8)
 			l = l.Add(d.DotProductPairs(d))
 		}
 		x += 8
