@@ -25,6 +25,10 @@ func (b *Reader) Init(src []byte) {
 // Fill leaves at least 57 bits in value. Past the end of the input the decoder
 // sees zeros.
 func (b *Reader) Fill() {
+	if b.Count > 56 {
+		// With 64 bits the shift below would be by zero.
+		return
+	}
 	if b.Pos+8 <= len(b.Src) {
 		b.Value |= binary.BigEndian.Uint64(b.Src[b.Pos:]) >> (b.Count & 63)
 		n := (64 - b.Count) >> 3
