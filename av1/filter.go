@@ -9,6 +9,7 @@ type filterSpace[T sample] struct {
 	narrow [3][]T      // the picture before super-resolution
 	src    [3]plane[T] // lines as they are before CDEF
 	top    [3]int      // the first of these
+	apart  bool        // the picture does not have them yet
 	block  cdefBlock
 	params cdefParams
 	edges  [3][]T // lines around the stripes that are restored

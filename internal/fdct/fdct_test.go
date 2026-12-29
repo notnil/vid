@@ -78,11 +78,25 @@ func TestSine(t *testing.T) {
 				x[i][l] = float32(rng.IntN(511) - 255)
 			}
 		}
-		y := x
+		y, in := x, x
 		Sine(&x, lg, 8)
 		sineScalar(&y, lg, 8)
 		if x != y {
 			t.Errorf("size %d: differs from scalar", 1<<lg)
+		}
+		size := 1 << lg
+		for k := range size {
+			sum := 0.0
+			for i := range size {
+				c := math.Sqrt(2/float64(size)) * math.Sin(math.Pi*float64((2*i+1)*(2*k+1))/float64(4*size))
+				if lg == 2 {
+					c = 2.0 / 3 * math.Sin(math.Pi*float64((i+1)*(2*k+1))/9)
+				}
+				sum += c * float64(in[i][3])
+			}
+			if d := sum - float64(x[k][3]); math.Abs(d) > 1e-3 {
+				t.Errorf("size %d: coefficient %d is off by %v", size, k, d)
+			}
 		}
 	}
 }
@@ -117,6 +131,19 @@ func TestResidual(t *testing.T) {
 		Levels(k[:], co[:], inv)
 		if l != k {
 			t.Fatal("other levels")
+		}
+	}
+}
+
+func TestNorm(t *testing.T) {
+	r := rand.New(rand.NewPCG(7, 8))
+	co := make([]float32, 1024)
+	for i := range co {
+		co[i] = r.Float32()*1000 - 500
+	}
+	for n := 16; n <= len(co); n *= 2 {
+		if a, b := normScalar(co[:n]), Norm(co[:n]); a != b {
+			t.Errorf("%d values: %v and %v", n, a, b)
 		}
 	}
 }

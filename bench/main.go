@@ -20,6 +20,7 @@ import (
 	"github.com/gen2brain/h265/hevc"
 	gen2vp8 "github.com/gen2brain/vpx/vp8"
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/av1"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
 	"github.com/notnil/vid/ivf"
@@ -37,7 +38,7 @@ func main() {
 	rate := flag.Int("b", 0, "bits per second")
 	limit := flag.Int("n", 1<<30, "frames")
 	low := flag.Bool("low", false, "low latency")
-	codec := flag.String("codec", "h264", "h264, h265, vp8 or vp9")
+	codec := flag.String("codec", "h264", "h264, h265, vp8, vp9 or av1")
 	lib := flag.String("lib", "vid", "vid, or oops1, oops1-best, gen2brain, or govpx-N (two passes, cpu-used=N)")
 	key := flag.Int("key", 0, "distance of key frames")
 	prof := flag.String("prof", "", "CPU profile")
@@ -80,6 +81,9 @@ func main() {
 	case "vp9":
 		e, err = vp9.NewEncoder(vp9.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
 			Quality: own, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key})
+	case "av1":
+		e, err = av1.NewEncoder(av1.EncoderOptions{Width: h.Width, Height: h.Height, RateNum: h.RateNum, RateDen: h.RateDen,
+			Quality: own, Effort: *effort, Workers: *workers, Bitrate: *rate, LowLatency: *low, KeyInterval: *key})
 	default:
 		log.Fatal("unknown codec")
 	}
@@ -92,7 +96,7 @@ func main() {
 	}
 	var file bytes.Buffer
 	var mux vid.Muxer
-	if s := e.Stream(); s.Codec == vid.VP8 || s.Codec == vid.VP9 {
+	if s := e.Stream(); s.Codec != vid.H264 && s.Codec != vid.H265 {
 		if mux, err = ivf.NewWriter(&file, s, h.RateNum, h.RateDen); err != nil {
 			log.Fatal(err)
 		}

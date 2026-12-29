@@ -160,9 +160,13 @@ func (x *Writer) header(name string) []byte {
 // Write adds a packet.
 func (x *Writer) Write(p vid.Packet) error {
 	t := p.PTS.Seconds() * float64(x.num) / float64(x.den)
-	x.buf = binary.LittleEndian.AppendUint32(x.buf[:0], uint32(len(p.Data)))
+	var mark []byte
+	if x.s.Codec == vid.AV1 && (len(p.Data) == 0 || p.Data[0]>>3&15 != 2) {
+		mark = []byte{0x12, 0} // what begins each packet here, but not in other files
+	}
+	x.buf = binary.LittleEndian.AppendUint32(x.buf[:0], uint32(len(mark)+len(p.Data)))
 	x.buf = binary.LittleEndian.AppendUint64(x.buf, uint64(max(t+0.5, 0)))
-	x.buf = append(x.buf, p.Data...)
+	x.buf = append(append(x.buf, mark...), p.Data...)
 	x.frames++
 	_, err := x.w.Write(x.buf)
 	return err

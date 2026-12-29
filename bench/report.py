@@ -1,15 +1,15 @@
 """Runs the benchmarks and prints BENCHMARKS.md.
 
 Usage: python3 report.py DIR [CODEC], where DIR has NAME.y4m, NAME.264,
-NAME.265, NAME.vp8.ivf and NAME.vp9.ivf files. Needs FFmpeg with libx264 and
-libx265, and vpxenc. With a codec, such as h265 or vp9, it prints the sections
+NAME.265, NAME.vp8.ivf, NAME.vp9.ivf and NAME.av1.ivf files. Needs FFmpeg with
+libx264, libx265 and libsvtav1, vpxenc and aomenc. With a codec, such as h265 or vp9, it prints the sections
 for that codec only.
 """
 import math, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 DIR = os.path.abspath(sys.argv[1])
-CLIPS = [('niklas', '1280x720, 60 frames'), ('crowd', '640x360, 100 frames'), ('sports', '1080x608, 90 frames')]
+CLIPS = [('niklas', '1280x720, 60 frames'), ('crowd', '640x360, 100 frames'), ('sports', '608x1080, 90 frames')]
 TMP = tempfile.mkdtemp()
 BENCH = os.path.join(TMP, 'bench')
 TEST = os.path.join(TMP, 'test')
@@ -130,6 +130,41 @@ class VP9(Libvpx):
         return [f'--row-mt={int(cpus > 1)}', '--tile-columns=2' if cpus > 1 else '--tile-columns=0']
 
 
+class AV1(Codec):
+    name, key, ext, ref = 'AV1', 'av1', 'av1.ivf', ('aomenc', 'SVT-AV1')
+    qs, refqs, speed = [20, 30, 40, 50], [24, 34, 44, 55], 30
+    streams = ['niklas', 'crowd', 'sports1080', 'crowd10']
+    about = 'aomenc in two passes at 8 bits, and `crowd10` at 10 bits'
+    decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/gav1d'}
+    encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'aomenc cpu-used 6', 'aomenc cpu-used 4',
+                'SVT-AV1 preset 10', 'SVT-AV1 preset 8', 'SVT-AV1 preset 5', 'effort 5, key frames', 'gen2brain/gav1d']
+    other = {'gen2brain/gav1d': ['-lib', 'gen2brain'], 'effort 5, key frames': ['-e', '5', '-key', '1']}
+    otherqs, otherspeed = {}, {}
+    note = 'gen2brain/gav1d makes key frames only. For it there is a line for this library with key frames only as well.'
+
+    @classmethod
+    def title(cls):
+        return 'aomenc cpu-used 6'
+
+    @classmethod
+    def compare(cls):
+        return ('aomenc 3.8 with `--good --cpu-used=6`, on average at equal quality (BD rate). aomenc makes two passes at a constant quality, '
+                'and SVT-AV1 1.7 one, with `tune=1`')
+
+    @classmethod
+    def reference(cls, name, src, out, q, cpus, tune=True):
+        speed = name.split()[-1]
+        if name.startswith('SVT'):
+            return ['ffmpeg', '-v', 'error', '-y', '-i', src, '-c:v', 'libsvtav1', '-preset', speed, '-crf', str(q), '-svtav1-params',
+                    f'lp={cpus}:tune=1:keyint=250', '-f', 'null' if out == '/dev/null' else 'ivf', out]
+        return ['aomenc', '--good', '--cpu-used=' + speed, '--passes=2', '--lag-in-frames=35', '--end-usage=q', f'--cq-level={q}', '--kf-max-dist=250',
+                f'--threads={cpus}', f'--row-mt={int(cpus > 1)}', '--disable-warning-prompt', '--quiet', '--ivf', '-o', out, src]
+
+    @classmethod
+    def levels(cls, name):
+        return cls.refqs if name.startswith(cls.ref) else cls.qs
+
+
 def sh(cmd, **env):
     r = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **{k: str(v) for k, v in env.items()}})
     if r.returncode:
@@ -192,10 +227,10 @@ def main():
         print('# Benchmarks\n')
         cpu = re.search(r'model name\s*: (.*)', open('/proc/cpuinfo').read())
         print(f'Made by `bench/report.py` with {sh(["go", "version"]).split()[2]} and `GOEXPERIMENT=simd` on {os.cpu_count()} threads of a '
-              f'virtual machine ({cpu[1] if cpu else "unknown"}). FFmpeg, x264, x265 and vpxenc are C and assembly and are here as a reference.\n')
+              f'virtual machine ({cpu[1] if cpu else "unknown"}). FFmpeg, x264, x265, vpxenc, aomenc and SVT-AV1 are C and assembly and are here as a reference.\n')
         print('The clips are ' + ', '.join(f'{c} ({d})' for c, d in CLIPS) + '. They are not part of the repository.\n')
-        print('Losses are in **bold**: where another Go library, the preset medium of x264 or x265, or vpxenc with cpu-used 1, does better.')
-    for c in (H264, H265, VP8, VP9):
+        print('Losses are in **bold**: where another Go library, the preset medium of x264 or x265, vpxenc with cpu-used 1, or aomenc with cpu-used 6, does better.')
+    for c in (H264, H265, VP8, VP9, AV1):
         if not only or c.key in only:
             decoding(c)
             encoding(c)

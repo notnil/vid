@@ -22,3 +22,7 @@ func Residual(res []Lanes, src []uint8, ss int, pred []uint8, ps, w, h int) int3
 // Levels multiplies magnitudes and rounds. The number of coefficients is a
 // multiple of eight.
 func Levels(out []int32, co []float32, inv float32) { levelsScalar(out, co, inv) }
+
+// Norm returns the sum of the magnitudes. The number of coefficients is a
+// multiple of sixteen.
+func Norm(co []float32) float32 { return normScalar(co) }

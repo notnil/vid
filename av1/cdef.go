@@ -77,6 +77,11 @@ func (r *builder[T]) cdefUnit(sx, y0, y1, ys, cs int) {
 						k = 0
 					}
 					r.cdefBlock(0, x*8, y*8, 8, 8, pri, ySec, k, damping)
+				} else if f.apart {
+					from, to := &f.src[0], &r.pl[0]
+					for i := y * 8; i < y*8+8; i++ {
+						copy(to.pix[i*to.stride+x*8:][:8], from.pix[(i-f.top[0])*from.stride+x*8:])
+					}
 				}
 			}
 			if cs != 0 && !d.s.mono {

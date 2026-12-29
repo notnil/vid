@@ -96,9 +96,37 @@ func butterfly(a, b, c, d i16) (i16, i16, i16, i16) {
 	return s.Add(u), t.Add(v), s.Sub(u), t.Sub(v)
 }
 
+// satd4 is satdVector with transforms of 4 by 4 samples.
+func satd4(a []uint8, as int, b []uint8, bs int, w, h int) (sum int32) {
+	one := splat(1)
+	for x := 0; x < w; x += 16 {
+		var s i32
+		for y := 0; y < h; y += 4 {
+			p, q := a[y*as+x:], b[y*bs+x:]
+			d := func(i int) i16 { return load(p, i*as).Sub(load(q, i*bs)) }
+			r0, r1, r2, r3 := butterfly(d(0), d(1), d(2), d(3))
+			a0, a1 := r0.InterleaveLoGrouped(r1).AsInt32x8(), r0.InterleaveHiGrouped(r1).AsInt32x8()
+			a2, a3 := r2.InterleaveLoGrouped(r3).AsInt32x8(), r2.InterleaveHiGrouped(r3).AsInt32x8()
+			b0, b1 := a0.InterleaveLoGrouped(a2).AsInt64x4(), a0.InterleaveHiGrouped(a2).AsInt64x4()
+			b2, b3 := a1.InterleaveLoGrouped(a3).AsInt64x4(), a1.InterleaveHiGrouped(a3).AsInt64x4()
+			c0, c1 := b0.InterleaveLoGrouped(b2).AsInt16x16(), b0.InterleaveHiGrouped(b2).AsInt16x16()
+			c2, c3 := b1.InterleaveLoGrouped(b3).AsInt16x16(), b1.InterleaveHiGrouped(b3).AsInt16x16()
+			// As above, the last step is a maximum.
+			s = s.Add(c0.Add(c1).Abs().Max(c2.Add(c3).Abs()).Add(c0.Sub(c1).Abs().Max(c2.Sub(c3).Abs())).DotProductPairs(one))
+		}
+		var t [8]int32
+		s.StoreArray(&t)
+		for i := range min(w-x, 16) / 2 {
+			sum += t[i&7]
+		}
+	}
+	archsimd.ClearAVXUpperBits()
+	return sum
+}
+
 func satdVector(a []uint8, as int, b []uint8, bs int, w, h int) int32 {
 	if min(w, h) == 4 {
-		return satdScalar(a, as, b, bs, w, h)
+		return satd4(a, as, b, bs, w, h)
 	}
 	one := splat(1)
 	sum := int32(0)

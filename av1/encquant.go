@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	lambdaScale  = 0.1
+	lambdaScale  = 0.085
 	chromaWeight = 1.6
 )
 
@@ -144,13 +144,9 @@ func (q *quantScratch) quantize(co []float32, sc *scales, c *prices, tx, plane, 
 	lv := q.levels[:]
 	span := min(len(scan)+2*stride+2, len(lv))
 	clear(lv[:span])
-	// The choice between levels takes errors for smaller than they are, so more
-	// of the small levels go: noise that is coded once comes back in later
-	// pictures.
 	inv := sc.inv[ch]
-	pick := inv * pickWeight
 	last := -1
-	cost, real := float32(0), float32(0) // with weighted and with true errors
+	cost := float32(0)
 	for i := end; i >= 0; i-- {
 		rc := int(scan[i])
 		n := near[rc]
@@ -164,7 +160,6 @@ func (q *quantScratch) quantize(co []float32, sc *scales, c *prices, tx, plane, 
 			if n == 0 {
 				j := base[ctx][0]
 				cost += j
-				real += j
 				q.out[i&1023] = 0
 				continue
 			}
@@ -204,27 +199,31 @@ func (q *quantScratch) quantize(co []float32, sc *scales, c *prices, tx, plane, 
 		}
 		best := n
 		e, e1 := lost(n), lost(n-1)
-		var r float32
 		if last >= 0 {
 			hctx += far
-			r = base[ctx][min(n, 3)] + more(n, hctx)
-			j, err := r+float32(e*pick), e
+			j := base[ctx][min(n, 3)] + more(n, hctx) + float32(e*inv)
 			r1 := base[ctx][min(n-1, 3)]
 			if n > 1 {
 				r1 += more(n-1, hctx)
 			}
-			if k := r1 + float32(e1*pick); k < j {
-				j, r, err, best = k, r1, e1, n-1
+			if k := r1 + float32(e1*inv); k < j {
+				j, best = k, n-1
 			}
 			if n == 2 {
 				if z := base[ctx][0]; z < j {
-					j, r, err, best = z, z, 0, 0
+					j, best = z, 0
 				}
 			}
 			cost += j
-			real += r + float32(err*inv)
 		}
-		// The alternative of stopping here, and dropping everything after.
+		// The alternative of stopping here, and dropping everything after. No
+		// bits below those for the position can make up for a high cost.
+		if last >= 0 && float32(min(e, e1)*inv) >= cost {
+			q.out[i&1023] = int16((best ^ -int32(neg)) + int32(neg))
+			tok := min(best, 15)
+			p[0] = uint8(tok + min(tok, 3)<<6)
+			continue
+		}
 		ctxE := 0
 		if i > 0 {
 			ctxE = 1 + b2i(i > 2<<size) + b2i(i > 4<<size)
@@ -234,13 +233,12 @@ func (q *quantScratch) quantize(co []float32, sc *scales, c *prices, tx, plane, 
 			b := bits.Len(uint(i))
 			pos = ends[b] + endBit[b-2][i>>(b-2)&1] + float32(b-2)
 		}
-		r = pos + endBase[ctxE][min(n, 3)-1] + more(n, far)
-		j, err := r+float32(e*pick), e
+		j := pos + endBase[ctxE][min(n, 3)-1] + more(n, far) + float32(e*inv)
 		m := n
 		if n > 1 {
 			r1 := pos + endBase[ctxE][min(n-1, 3)-1] + more(n-1, far)
-			if k := r1 + float32(e1*pick); k < j {
-				j, r, err, m = k, r1, e1, n-1
+			if k := r1 + float32(e1*inv); k < j {
+				j, m = k, n-1
 			}
 		}
 		if last < 0 || j < cost {
@@ -248,20 +246,17 @@ func (q *quantScratch) quantize(co []float32, sc *scales, c *prices, tx, plane, 
 				clear(lv[:span])
 			}
 			last, cost, best = i, j, m
-			real = r + float32(err*inv)
 		}
 		q.out[i&1023] = int16((best ^ -int32(neg)) + int32(neg))
 		tok := min(best, 15)
 		p[0] = uint8(tok + min(tok, 3)<<6)
 	}
 	some := c.empty[d.ctx][skipCtx][0] + extra
-	if last < 0 || real+some >= empty {
+	if last < 0 || cost+some >= empty {
 		return 0, empty
 	}
-	return last + 1, real + some
+	return last + 1, cost + some
 }
-
-const pickWeight = 0.8
 
 // unquantize appends the coefficients of a transform as the decoder has them.
 func unquantize(out []coef, levels []int16, tx int, steps *[2]uint16) []coef {

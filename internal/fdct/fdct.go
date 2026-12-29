@@ -2,6 +2,8 @@
 // at a time. Every build gives the same results to the last bit.
 package fdct
 
+import "math"
+
 //go:generate go run gen/main.go
 
 // Lanes holds up to 64 values for each of eight parallel transforms.
@@ -76,4 +78,23 @@ func levelsScalar(out []int32, co []float32, inv float32) {
 	for i, x := range co {
 		out[i] = int32(float32(max(x, -x)*inv) + 0.5)
 	}
+}
+
+func normScalar(co []float32) float32 {
+	var a, b, t [8]float32
+	for len(co) >= 16 {
+		for i := range 8 {
+			a[i] += float32(math.Abs(float64(co[i])))
+			b[i] += float32(math.Abs(float64(co[8+i])))
+		}
+		co = co[16:]
+	}
+	for i := range t {
+		t[i] = a[i] + b[i]
+	}
+	return sum8(&t)
+}
+
+func sum8(t *[8]float32) float32 {
+	return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7]
 }

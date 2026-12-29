@@ -157,12 +157,55 @@ func (g *gen) emit(n int, inv bool) {
 	fmt.Fprintf(g, "}\n\n")
 }
 
+// sine writes the asymmetric sine transforms: of type VII for 4 values, and of
+// type IV for more. The latter are cosine transforms of type IV of the values in
+// reverse order with every other sign changed, and the sum of two neighbors of
+// those is a coefficient of a cosine transform of type II.
+func (g *gen) sine(n int) {
+	g.n = 0
+	if g.vec {
+		fmt.Fprintf(g, "func sine%dVec(v *Lanes) {\n", n)
+	} else {
+		fmt.Fprintf(g, "func sine%d(v *Lanes, l int) {\nl &= 7\n", n)
+	}
+	x := make([]string, n)
+	for i := range x {
+		x[i] = g.load(i)
+	}
+	if n == 4 {
+		s := func(i int) string { return g.k(2.0 / 3 * math.Sin(float64(i)*math.Pi/9)) }
+		mid := g.op('*', x[2], s(3))
+		a := g.op('+', g.op('+', g.op('*', x[0], s(1)), g.op('*', x[1], s(2))), g.op('*', x[3], s(4)))
+		b := g.op('+', g.op('-', g.op('*', x[0], s(4)), g.op('*', x[1], s(1))), g.op('*', x[3], s(2)))
+		g.store(0, g.op('+', a, mid))
+		g.store(1, g.op('*', g.op('-', g.op('+', x[0], x[1]), x[3]), s(3)))
+		g.store(2, g.op('-', b, mid))
+		g.store(3, g.op('+', g.op('-', b, a), mid))
+	} else {
+		y := make([]string, n)
+		for i := range y {
+			y[i] = g.op('*', x[n-1-i], g.k(2*math.Sqrt(2/float64(n))*math.Cos(float64(2*i+1)*math.Pi/float64(4*n))))
+		}
+		y = g.forward(y)
+		t := g.op('*', y[0], g.k(0.5))
+		g.store(0, t)
+		for i := 1; i < n; i++ {
+			t = g.op("+-"[i&1], t, y[i])
+			g.store(i, t)
+		}
+	}
+	fmt.Fprintf(g, "}\n\n")
+}
+
 func main() {
 	for _, vec := range []bool{false, true} {
 		g := &gen{vec: vec, names: map[string]string{}}
 		for n := 2; n <= 64; n *= 2 {
 			g.emit(n, false)
 			g.emit(n, true)
+		}
+		for n := 4; n <= 16; n *= 2 {
+			g.sine(n)
 		}
 		var b bytes.Buffer
 		file := "dct.go"

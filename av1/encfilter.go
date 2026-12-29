@@ -5,9 +5,6 @@ import (
 	"sync/atomic"
 )
 
-// filterWork is the memory of a worker for the choice of filters.
-type filterWork struct{}
-
 // chooseFilters picks the strengths of the loop filters that bring the picture
 // closest to the source, and applies them.
 func (e *Encoder) chooseFilters() {
@@ -121,9 +118,179 @@ func (e *Encoder) chooseDeblocking() {
 	}
 }
 
-// chooseCDEF picks strengths for the directional filter.
+// Strengths worth trying: the strength across the direction of an edge is
+// above the two bits of the other.
+var cdefChoices = [...]int{0, 1 << 2, 2<<2 | 1, 1, 4<<2 | 1, 1<<2 | 1, 7<<2 | 2, 2 << 2, 3<<2 | 2, 5<<2 | 1, 10<<2 | 3, 2}
+
+// cdefCosts are the errors of luma and chroma in a square with each of the
+// strengths.
+type cdefCosts [2][len(cdefChoices)]float32
+
+// chooseCDEF picks a few strengths of the directional filter for the picture
+// and one of them for each block of 64x64, and applies them.
 func (e *Encoder) chooseCDEF() {
-	h := e.job.h
+	j := &e.job
+	h := j.h
 	h.cdefBits, h.cdefY, h.cdefUV = 0, [8]int{}, [8]int{}
-	fill(e.job.cdefIdx, 0)
+	k := e.tune.strengths
+	if k == 0 {
+		return
+	}
+	e.squares = e.squares[:0]
+	for i := range j.cdefIdx {
+		j.cdefIdx[i] = 0
+		if e.moving(i) {
+			e.squares = append(e.squares, i)
+		}
+	}
+	if len(e.squares) == 0 {
+		return
+	}
+	from, to := planesOf[uint8](j.p), e.spares()
+	defer func() {
+		for _, x := range e.workers {
+			x.b.pl = from
+			x.b.filter.src = [3]plane[uint8]{}
+		}
+	}()
+	for _, x := range e.workers {
+		x.b.pl = to
+		x.b.filter.src, x.b.filter.top = from, [3]int{}
+	}
+	const most = 48 // squares to look at in a picture
+	n := min(len(e.squares), most)
+	if len(e.samples) < n {
+		e.samples = make([]cdefCosts, n)
+	}
+	samples := e.samples[:n]
+	e.share(n, func(x *encWorker, i int) {
+		at := e.squares[i*len(e.squares)/n]
+		for c, v := range cdefChoices[:k] {
+			s := x.tryCDEF(at, v, v)
+			samples[i][0][c], samples[i][1][c] = s[0], s[1]
+		}
+	})
+	// Add pairs of strengths one at a time while they pay for their bits.
+	var picked, trial [8][2]int
+	count, total := 0, float32(0)
+	var now [most]float32
+	for i := range now {
+		now[i] = never
+	}
+	have := 0
+	for size := 1; size <= min(k, 8); size *= 2 {
+		for ; have < size; have++ {
+			best, least := [2]int{}, never
+			for y := range k {
+				for c := range k {
+					sum := float32(0)
+					for i := range samples {
+						sum += min(now[i], samples[i][0][y]+samples[i][1][c])
+					}
+					if sum < least {
+						best, least = [2]int{y, c}, sum
+					}
+				}
+			}
+			trial[have] = best
+			for i := range samples {
+				now[i] = min(now[i], samples[i][0][best[0]]+samples[i][1][best[1]])
+			}
+		}
+		sum := float32(log2(uint32(size)) * n)
+		for _, v := range now[:n] {
+			sum += v
+		}
+		if count > 0 && sum >= total {
+			break
+		}
+		total, count, picked = sum, size, trial
+	}
+	h.cdefBits = log2(uint32(count))
+	for i, p := range picked[:count] {
+		h.cdefY[i], h.cdefUV[i] = cdefChoices[p[0]], cdefChoices[p[1]]
+	}
+	if count == 1 && h.cdefY[0]|h.cdefUV[0] == 0 {
+		return
+	}
+	e.share(len(e.squares), func(x *encWorker, i int) {
+		at := e.squares[i]
+		if count > 1 {
+			least := never
+			for k := range count {
+				if s := x.tryCDEF(at, h.cdefY[k], h.cdefUV[k]); s[0]+s[1] < least {
+					least = s[0] + s[1]
+					j.cdefIdx[at] = int8(k)
+				}
+			}
+		}
+		k := j.cdefIdx[at]
+		if count == 1 || int(k) != count-1 {
+			y := at / j.w64
+			x.b.cdefUnit(at%j.w64, 8*y, min(8*y+8, j.bh>>1), h.cdefY[k], h.cdefUV[k])
+		}
+	})
+	e.share(len(e.squares), func(x *encWorker, i int) {
+		k := j.cdefIdx[e.squares[i]]
+		j.eachCoded(e.squares[i], func(u, v int) {
+			for p := range 3 {
+				s := min(p, 1)
+				if p == 0 && h.cdefY[k] == 0 || p > 0 && h.cdefUV[k] == 0 {
+					continue
+				}
+				st := from[p].stride
+				o := 8*v>>s*st + 8*u>>s
+				a, b := from[p].pix[o:], to[p].pix[o:]
+				if p == 0 {
+					for y := range 8 {
+						*(*[8]uint8)(a[y*st:]) = *(*[8]uint8)(b[y*st:])
+					}
+				} else {
+					for y := range 4 {
+						*(*[4]uint8)(a[y*st:]) = *(*[4]uint8)(b[y*st:])
+					}
+				}
+			}
+		})
+	})
+}
+
+// eachCoded visits the blocks of 8x8 samples with coefficients in a square of
+// 64x64.
+func (j *job) eachCoded(at int, fn func(x, y int)) {
+	w, h := j.bw>>1, j.bh>>1
+	x0, y0 := at%j.w64*8, at/j.w64*8
+	for y := y0; y < min(y0+8, h); y++ {
+		for x := x0; x < min(x0+8, w); x++ {
+			if j.coded[y*w+x] {
+				fn(x, y)
+			}
+		}
+	}
+}
+
+func (e *Encoder) moving(at int) (any bool) {
+	e.job.eachCoded(at, func(int, int) { any = true })
+	return any
+}
+
+// tryCDEF returns the price of the errors in a square with some strengths of
+// the filter.
+func (x *encWorker) tryCDEF(at, ys, cs int) (sums [2]float32) {
+	j := x.d
+	y := at / j.w64
+	x.b.cdefUnit(at%j.w64, 8*y, min(8*y+8, j.bh>>1), ys, cs)
+	var all [2]int32
+	from := &x.b.pl
+	j.eachCoded(at, func(u, v int) {
+		for p := range 3 {
+			pl, s := &from[p], min(p, 1)
+			if p == 0 && ys == 0 || p > 0 && cs == 0 {
+				pl = &x.b.filter.src[p]
+			}
+			src, ss := x.source(p, 8*u, 8*v)
+			all[s] += x.k.SSE(src, ss, pl.pix[8*v>>s*pl.stride+8*u>>s:], pl.stride, 8>>s, 8>>s)
+		}
+	})
+	return [2]float32{float32(float32(all[0]) * x.scales[0].inv[0]), float32(float32(all[1]) * x.scales[0].inv[1])}
 }

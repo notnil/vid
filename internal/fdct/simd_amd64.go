@@ -88,15 +88,13 @@ func Sine(v *Lanes, lg, n int) {
 		sineScalar(v, lg, n)
 		return
 	}
-	size := 1 << lg
-	in := *v
-	for k := range size {
-		row := &sines[lg-2][k]
-		var sum archsimd.Float32x8
-		for i := range size {
-			sum = sum.Add(archsimd.LoadFloat32x8Array(&in[i&63]).Mul(archsimd.BroadcastFloat32x8(row[i&15])))
-		}
-		sum.StoreArray(&v[k&63])
+	switch lg {
+	case 2:
+		sine4Vec(v)
+	case 3:
+		sine8Vec(v)
+	default:
+		sine16Vec(v)
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -151,4 +149,22 @@ func total(v archsimd.Int32x8) int32 {
 	var t [8]int32
 	v.StoreArray(&t)
 	return t[0] + t[1] + t[2] + t[3] + t[4] + t[5] + t[6] + t[7]
+}
+
+// Norm returns the sum of the magnitudes. The number of coefficients is a
+// multiple of sixteen.
+func Norm(co []float32) float32 {
+	if !hasAVX2 {
+		return normScalar(co)
+	}
+	var a, b archsimd.Float32x8
+	for len(co) >= 16 {
+		a = a.Add(archsimd.LoadFloat32x8Array((*[8]float32)(co)).Abs())
+		b = b.Add(archsimd.LoadFloat32x8Array((*[8]float32)(co[8:])).Abs())
+		co = co[16:]
+	}
+	var t [8]float32
+	a.Add(b).StoreArray(&t)
+	archsimd.ClearAVXUpperBits()
+	return sum8(&t)
 }

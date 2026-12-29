@@ -25,7 +25,13 @@ type tuning struct {
 	settle                float32 // do not divide blocks without coefficients that cost less than this for each sample
 	rect                  float32 // code halves if they look better than this part of the whole
 	usual                 float32 // do not divide blocks that cost this part of what such blocks do
+	strengths             int     // of the directional filter to try
+	shapes                bool    // divisions into three or four strips
 	overlap               bool    // mix in the motion of neighbors
+	margin                float32 // the sum of a transform's coefficients may be this many times the least one
+	rivals                float32 // the same for the guessed cost of predictions
+	pairs                 float32 // and for that of the pictures in a pair
+	few                   int     // do not divide transforms with so few levels
 }
 
 // block64 has rows of 64 samples and room for vector code to read or write on.
@@ -84,12 +90,11 @@ type encWorker struct {
 	unmarked bool // no block of the superblock had coefficients
 	guesses  []guess
 	cur      cursor
-	filters  filterWork
 }
 
 func newEncWorker(e *Encoder) *encWorker {
 	x := &encWorker{enc: e, b: new(builder[uint8]), k: pel.New(), tune: &e.tune, scales: &e.scales, src: &e.src}
-	x.b.unfiltered = true
+	x.b.unfiltered, x.b.filter.apart = true, true
 	x.b.depth, x.b.maxv = 8, 255
 	x.b.k = newKernels[uint8](8)
 	x.b.inter = new(interSpace[uint8])
@@ -265,6 +270,16 @@ func (x *encWorker) region(bl int, edges uint8, limit float32) float32 {
 			try(bp)
 		}
 	}
+	if x.tune.shapes && level > 0 && fitsH && fitsV && (shape == partitionH || shape == partitionV) {
+		more := [3]int{partitionTTopSplit, partitionTBottomSplit, partitionH4}
+		if shape == partitionV {
+			more = [3]int{partitionTLeftSplit, partitionTRightSplit, partitionV4}
+		}
+		for _, bp := range more {
+			x.knownAt = [2][3]int{{-1}, {-1}}
+			try(bp)
+		}
+	}
 	if !settled && level == 0 && (x.tune.small || shape < 0) {
 		x.knownAt = [2][3]int{{-1}, {-1}}
 		try(partitionSplit)
@@ -435,7 +450,7 @@ func (x *encWorker) unit(out *choice, p part, limit float32) float32 {
 	mark := len(x.levels)
 	at := mark
 	for i := range min(x.tune.keep, len(list)) {
-		if i > 0 && float32(list[i].cost) > 1.15*float32(list[0].cost) {
+		if i > 0 && float32(list[i].cost) > x.tune.rivals*float32(list[0].cost) {
 			break
 		}
 		from := len(x.levels)
@@ -456,7 +471,7 @@ func (x *encWorker) unit(out *choice, p part, limit float32) float32 {
 			base += x.skipModeCosts()[0]
 		}
 		x.begin(p)
-		if x.guessIntra() < list[0].cost+list[0].cost>>3 {
+		if float32(x.guessIntra()) < 1.125*float32(list[0].cost) {
 			from := len(x.levels)
 			if c := x.intraUnit(out, base, r, best); c < best {
 				best, found = c, true
@@ -643,9 +658,16 @@ func (x *encWorker) collectOptions(around *around) {
 		}
 	}
 	if pairs {
+		best := int32(math.MaxInt32)
+		for r, ok := range known {
+			if ok {
+				best = min(best, score[r])
+			}
+		}
+		most := x.tune.pairs * float32(best)
 		for a := int8(0); a < 5; a++ {
 			for z := a + 1; z < 7; z++ {
-				if !known[a] || !known[z] || !(a < 4 && z >= 4 || a == 0 || a == 4 && z == 6) {
+				if !known[a] || !known[z] || !(a < 4 && z >= 4 || a == 0 || a == 4 && z == 6) || float32(max(score[a], score[z])) > most {
 					continue
 				}
 				x.pairOptions([2]int8{a, z}, [2]mv{fresh[a], fresh[z]}, base+two, around, add)
@@ -934,7 +956,7 @@ func (x *encWorker) codeTree(k *choice, w *treeWork, tx, depth, u, v, xo, yo int
 	fill(w.txw[u:u+tw], int8(td.lw))
 	fill(w.txh[v:v+th], int8(td.lh))
 	ly := t.by & 31
-	if split != nil && n > 0 && depth < x.tune.splits {
+	if split != nil && n > x.tune.few && depth < x.tune.splits {
 		after := *w
 		*w = before
 		from := len(x.levels)
@@ -984,10 +1006,6 @@ var (
 	intraTypes = [4][]uint8{{dctDct}, {dctDct, adstAdst}, {dctDct, adstAdst, adstDct, dctAdst}, {dctDct, adstAdst, adstDct, dctAdst, idtx}}
 	bigTypes   = [2][]uint8{{dctDct}, {dctDct, idtx}}
 )
-
-// typeMargin is how much larger the coefficients of a type may be than those of
-// the best to try it.
-const typeMargin = 1.05
 
 // codeTx finds the coefficients of a transform and appends them to the levels.
 // The prediction is in the picture. typ is -1 if it is free. It returns the cost
@@ -1058,14 +1076,14 @@ func (x *encWorker) codeTx(k *choice, tx, p, u, v int, a, l []uint8, typ int) (f
 	// Compact spectra have small sums. Price only those.
 	var norms [nTxTypes]float32
 	area := min(w, 32) * min(h, 32)
-	least := magnitudes(x.fwd.co[dctDct][:area])
+	least := fdct.Norm(x.fwd.co[dctDct][:area])
 	for _, typ := range types[1:] {
 		x.fwd.transform(tx, int(typ))
-		norms[typ] = magnitudes(x.fwd.co[typ][:area])
+		norms[typ] = fdct.Norm(x.fwd.co[typ][:area])
 		least = min(least, norms[typ])
 	}
 	for _, typ := range types[1:] {
-		if norms[typ] > float32(least*typeMargin) {
+		if norms[typ] > float32(least*x.tune.margin) {
 			continue
 		}
 		if m, c := x.quant.quantize(x.fwd.co[typ][:], sc, &x.costs, tx, p, skip, dc, extra(typ)); c < best && m > 0 {
@@ -1074,18 +1092,6 @@ func (x *encWorker) codeTx(k *choice, tx, p, u, v int, a, l []uint8, typ int) (f
 		}
 	}
 	return lost + best, n
-}
-
-func magnitudes(c []float32) (s float32) {
-	var t [4]float32
-	for i := 0; i+4 <= len(c); i += 4 {
-		q := (*[4]float32)(c[i:])
-		t[0] += magnitude(q[0])
-		t[1] += magnitude(q[1])
-		t[2] += magnitude(q[2])
-		t[3] += magnitude(q[3])
-	}
-	return t[0] + t[1] + t[2] + t[3]
 }
 
 // commit puts a block into the picture and into what later blocks look at.
