@@ -166,10 +166,10 @@ func (d *job) saveMotion() {
 
 // scaleMV stretches a vector that spans den frames to num frames.
 func scaleMV(m mv, num, den int) mv {
-	f := num * (16384 / den)
+	f := int64(num * (16384 / den))
 	scale := func(v int16) int16 {
-		p := int(v) * f
-		return int16(clip((p+8192+p>>63)>>14, -0x3fff, 0x3fff))
+		p := int64(v) * f
+		return int16(clip(int((p+8192+p>>63)>>14), -0x3fff, 0x3fff))
 	}
 	return mv{scale(m.y), scale(m.x)}
 }
