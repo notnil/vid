@@ -1,10 +1,9 @@
 package h264
 
 import (
-	"image"
 	"sync/atomic"
-	"time"
 
+	"github.com/notnil/vid/internal/look"
 	"github.com/notnil/vid/internal/mem"
 )
 
@@ -16,9 +15,7 @@ const (
 	reach  = 8
 )
 
-// How far below its place a block may point, in samples. Several frames are
-// encoded at once, and one can only use the finished rows of another.
-const maxDown = 64
+const maxDown = look.MaxDown
 
 // surface is a picture that the encoder made, with the planes for motion
 // search. It is what the decoder will have.
@@ -97,107 +94,34 @@ func (x *surface) complete(k *encKernels, n int) {
 	if last {
 		known, half = h, h+reach
 	}
-	extend(x.luma[0], x.zero, x.line, w, border, x.known, known)
+	look.Extend(x.luma[0], x.zero, x.line, w, border, x.known, known)
 	for _, p := range x.chroma {
-		extend(p, x.zeroC, x.lineC, w/2, border/2, x.known/2, known/2)
+		look.Extend(p, x.zeroC, x.lineC, w/2, border/2, x.known/2, known/2)
 	}
 	if first {
-		repeat(x.luma[0], x.zero, x.line, 0, -1, border)
-		repeat(x.chroma[0], x.zeroC, x.lineC, 0, -1, border/2)
-		repeat(x.chroma[1], x.zeroC, x.lineC, 0, -1, border/2)
+		look.Repeat(x.luma[0], x.zero, x.line, 0, -1, border)
+		look.Repeat(x.chroma[0], x.zeroC, x.lineC, 0, -1, border/2)
+		look.Repeat(x.chroma[1], x.zeroC, x.lineC, 0, -1, border/2)
 		x.half = -reach
 	}
 	if last {
-		repeat(x.luma[0], x.zero, x.line, h-1, 1, border)
-		repeat(x.chroma[0], x.zeroC, x.lineC, h/2-1, 1, border/2)
-		repeat(x.chroma[1], x.zeroC, x.lineC, h/2-1, 1, border/2)
+		look.Repeat(x.luma[0], x.zero, x.line, h-1, 1, border)
+		look.Repeat(x.chroma[0], x.zeroC, x.lineC, h/2-1, 1, border/2)
+		look.Repeat(x.chroma[1], x.zeroC, x.lineC, h/2-1, 1, border/2)
 	}
 	for y := x.half; y < half; y++ {
 		o := x.zero + y*x.line - reach
 		k.half(x.luma[1][o:], x.luma[2][o:], x.luma[3][o:], x.luma[0], o, x.line, w+2*reach)
 	}
 	for _, p := range x.luma[1:] {
-		extend(p, x.zero-reach, x.line, w+2*reach, border-reach, x.half, half)
+		look.Extend(p, x.zero-reach, x.line, w+2*reach, border-reach, x.half, half)
 		if first {
-			repeat(p, x.zero, x.line, -reach, -1, border-reach)
+			look.Repeat(p, x.zero, x.line, -reach, -1, border-reach)
 		}
 		if last {
-			repeat(p, x.zero, x.line, h+reach-1, 1, border-reach)
+			look.Repeat(p, x.zero, x.line, h+reach-1, 1, border-reach)
 		}
 	}
 	x.known, x.half = known, half
 	x.advance(half)
-}
-
-// extend repeats the first and last of the w samples of rows n times.
-func extend(p []uint8, zero, stride, w, n, from, to int) {
-	for y := from; y < to; y++ {
-		o := zero + y*stride
-		fill(p[o-n:o], p[o])
-		fill(p[o+w:o+w+n], p[o+w-1])
-	}
-}
-
-// repeat copies row y to n rows in direction d.
-func repeat(p []uint8, zero, stride, y, d, n int) {
-	left := zero % stride
-	src := p[zero+y*stride-left:][:stride]
-	for i := 1; i <= n; i++ {
-		copy(p[zero+(y+i*d)*stride-left:][:stride], src)
-	}
-}
-
-// source is a frame to encode, with what the lookahead knows about it.
-type source struct {
-	y, uv    []uint8 // Cb and Cr samples of a macroblock row side by side
-	mbw, mbh int
-	pts, dur time.Duration
-	force    bool // a key frame was asked for
-	number   int  // in the order of display
-
-	look  *lowres
-	kind  int
-	idr   bool
-	refer bool // other frames refer to this one
-}
-
-// Sources keep luma as is, padded to whole macroblocks. Chroma has rows of
-// eight samples of Cb and then eight of Cr, so that it can be read 16 samples
-// at a time.
-func newSource(m *image.YCbCr, mbw, mbh int) *source {
-	w, h := 16*mbw, 16*mbh
-	f := &source{mbw: mbw, mbh: mbh, y: mem.Bytes.Get(w*h + margin), uv: mem.Bytes.Get(w*h/2 + margin)}
-	b := m.Rect
-	bw, bh := b.Dx(), b.Dy()
-	o := m.YOffset(b.Min.X, b.Min.Y)
-	for y := range h {
-		row := f.y[y*w:][:w]
-		copy(row, m.Y[o+min(y, bh-1)*m.YStride:][:bw])
-		if bw < w {
-			fill(row[bw:], row[bw-1])
-		}
-	}
-	o = m.COffset(b.Min.X, b.Min.Y)
-	cw, ch := (bw+1)/2, (bh+1)/2
-	for y := range h / 2 {
-		s := o + min(y, ch-1)*m.CStride
-		cb, cr := m.Cb[s:][:cw], m.Cr[s:][:cw]
-		row := f.uv[y*w:][:w]
-		n := cw / 8
-		for i := range n {
-			*(*[8]uint8)(row[16*i:]) = *(*[8]uint8)(cb[8*i:])
-			*(*[8]uint8)(row[16*i+8:]) = *(*[8]uint8)(cr[8*i:])
-		}
-		for x := 8 * n; x < w/2; x++ {
-			row[x>>3<<4+x&7], row[x>>3<<4+8+x&7] = cb[min(x, cw-1)], cr[min(x, cw-1)]
-		}
-	}
-	return f
-}
-
-func (f *source) release() {
-	mem.Bytes.Put(f.y)
-	mem.Bytes.Put(f.uv)
-	f.y, f.uv = nil, nil
-	f.look.release()
 }

@@ -1,0 +1,234 @@
+//go:build ignore
+
+// This program writes cosine transforms after B. G. Lee, "A new algorithm to
+// compute the discrete cosine transform", 1984, once for single values and
+// once for vectors.
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"go/format"
+	"math"
+	"os"
+)
+
+type gen struct {
+	bytes.Buffer
+	vec    bool
+	n      int
+	consts []string
+	names  map[string]string
+}
+
+func (g *gen) tmp() string { g.n++; return fmt.Sprintf("t%d", g.n) }
+
+func (g *gen) k(c float64) string {
+	s := fmt.Sprintf("%.9g", c)
+	if !g.vec {
+		return s
+	}
+	name, ok := g.names[s]
+	if !ok {
+		name = fmt.Sprintf("k%d", len(g.consts))
+		g.names[s] = name
+		g.consts = append(g.consts, s)
+	}
+	return "archsimd.LoadFloat32x8Array(&" + name + ")"
+}
+
+func (g *gen) op(kind byte, x, y string) string {
+	t := g.tmp()
+	if g.vec {
+		m := map[byte]string{'+': "Add", '-': "Sub", '*': "Mul"}[kind]
+		fmt.Fprintf(g, "%s := %s.%s(%s)\n", t, x, m, y)
+	} else if kind == '*' {
+		// The conversion keeps the compiler from fusing operations, so that
+		// every machine gives the same result.
+		fmt.Fprintf(g, "%s := float32(%s * %s)\n", t, x, y)
+	} else {
+		fmt.Fprintf(g, "%s := %s %c %s\n", t, x, kind, y)
+	}
+	return t
+}
+
+func (g *gen) load(i int) string {
+	t := g.tmp()
+	if g.vec {
+		fmt.Fprintf(g, "%s := archsimd.LoadFloat32x8Array(&v[%d])\n", t, i)
+	} else {
+		fmt.Fprintf(g, "%s := v[%d][l]\n", t, i)
+	}
+	return t
+}
+
+func (g *gen) store(i int, x string) {
+	if g.vec {
+		fmt.Fprintf(g, "%s.StoreArray(&v[%d])\n", x, i)
+	} else {
+		fmt.Fprintf(g, "v[%d][l] = %s\n", i, x)
+	}
+}
+
+func lee(i, n int) float64 { return 0.5 / math.Cos((float64(i)+0.5)*math.Pi/float64(n)) }
+
+func (g *gen) forward(x []string) []string {
+	n := len(x)
+	if n == 1 {
+		return x
+	}
+	h := n / 2
+	a, b := make([]string, h), make([]string, h)
+	for i := range h {
+		a[i] = g.op('+', x[i], x[n-1-i])
+		b[i] = g.op('*', g.op('-', x[i], x[n-1-i]), g.k(lee(i, n)))
+	}
+	a, b = g.forward(a), g.forward(b)
+	out := make([]string, n)
+	for i := range h {
+		out[2*i] = a[i]
+		out[2*i+1] = b[i]
+		if i < h-1 {
+			out[2*i+1] = g.op('+', b[i], b[i+1])
+		}
+	}
+	return out
+}
+
+func (g *gen) inverse(x []string) []string {
+	n := len(x)
+	if n == 1 {
+		return x
+	}
+	h := n / 2
+	a, b := make([]string, h), make([]string, h)
+	for i := range h {
+		a[i], b[i] = x[2*i], x[2*i+1]
+		if i > 0 {
+			b[i] = g.op('+', x[2*i-1], x[2*i+1])
+		}
+	}
+	a, b = g.inverse(a), g.inverse(b)
+	out := make([]string, n)
+	for i := range h {
+		y := g.op('*', b[i], g.k(lee(i, n)))
+		out[i] = g.op('+', a[i], y)
+		out[n-1-i] = g.op('-', a[i], y)
+	}
+	return out
+}
+
+func (g *gen) emit(n int, inv bool) {
+	g.n = 0
+	name := "forward"
+	if inv {
+		name = "inverse"
+	}
+	if g.vec {
+		fmt.Fprintf(g, "func %s%dVec(v *Lanes) {\n", name, n)
+	} else {
+		fmt.Fprintf(g, "func %s%d(v *Lanes, l int) {\nl &= 7\n", name, n)
+	}
+	scale := func(i int) string {
+		s := math.Sqrt(2 / float64(n))
+		if i == 0 {
+			s = math.Sqrt(1 / float64(n))
+		}
+		return g.k(s)
+	}
+	x := make([]string, n)
+	for i := range x {
+		x[i] = g.load(i)
+		if inv {
+			x[i] = g.op('*', x[i], scale(i))
+		}
+	}
+	if inv {
+		x = g.inverse(x)
+	} else {
+		x = g.forward(x)
+	}
+	for i, t := range x {
+		if !inv {
+			t = g.op('*', t, scale(i))
+		}
+		g.store(i, t)
+	}
+	fmt.Fprintf(g, "}\n\n")
+}
+
+// sine writes the asymmetric sine transforms: of type VII for 4 values, and of
+// type IV for more. The latter are cosine transforms of type IV of the values in
+// reverse order with every other sign changed, and the sum of two neighbors of
+// those is a coefficient of a cosine transform of type II.
+func (g *gen) sine(n int) {
+	g.n = 0
+	if g.vec {
+		fmt.Fprintf(g, "func sine%dVec(v *Lanes) {\n", n)
+	} else {
+		fmt.Fprintf(g, "func sine%d(v *Lanes, l int) {\nl &= 7\n", n)
+	}
+	x := make([]string, n)
+	for i := range x {
+		x[i] = g.load(i)
+	}
+	if n == 4 {
+		s := func(i int) string { return g.k(2.0 / 3 * math.Sin(float64(i)*math.Pi/9)) }
+		mid := g.op('*', x[2], s(3))
+		a := g.op('+', g.op('+', g.op('*', x[0], s(1)), g.op('*', x[1], s(2))), g.op('*', x[3], s(4)))
+		b := g.op('+', g.op('-', g.op('*', x[0], s(4)), g.op('*', x[1], s(1))), g.op('*', x[3], s(2)))
+		g.store(0, g.op('+', a, mid))
+		g.store(1, g.op('*', g.op('-', g.op('+', x[0], x[1]), x[3]), s(3)))
+		g.store(2, g.op('-', b, mid))
+		g.store(3, g.op('+', g.op('-', b, a), mid))
+	} else {
+		y := make([]string, n)
+		for i := range y {
+			y[i] = g.op('*', x[n-1-i], g.k(2*math.Sqrt(2/float64(n))*math.Cos(float64(2*i+1)*math.Pi/float64(4*n))))
+		}
+		y = g.forward(y)
+		t := g.op('*', y[0], g.k(0.5))
+		g.store(0, t)
+		for i := 1; i < n; i++ {
+			t = g.op("+-"[i&1], t, y[i])
+			g.store(i, t)
+		}
+	}
+	fmt.Fprintf(g, "}\n\n")
+}
+
+func main() {
+	for _, vec := range []bool{false, true} {
+		g := &gen{vec: vec, names: map[string]string{}}
+		for n := 2; n <= 64; n *= 2 {
+			g.emit(n, false)
+			g.emit(n, true)
+		}
+		for n := 4; n <= 16; n *= 2 {
+			g.sine(n)
+		}
+		var b bytes.Buffer
+		file := "dct.go"
+		fmt.Fprintf(&b, "// Code generated by gen/main.go. DO NOT EDIT.\n\n")
+		if vec {
+			file = "dct_amd64.go"
+			fmt.Fprintf(&b, "//go:build goexperiment.simd && amd64 && !nosimd\n\n")
+		}
+		fmt.Fprintf(&b, "package fdct\n\n")
+		if vec {
+			fmt.Fprintf(&b, "import \"simd/archsimd\"\n\nvar (\n")
+			for i, c := range g.consts {
+				fmt.Fprintf(&b, "k%d = [8]float32{%s, %s, %s, %s, %s, %s, %s, %s}\n", i, c, c, c, c, c, c, c, c)
+			}
+			fmt.Fprintf(&b, ")\n\n")
+		}
+		b.Write(g.Bytes())
+		out, err := format.Source(b.Bytes())
+		if err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(file, out, 0o644); err != nil {
+			panic(err)
+		}
+	}
+}

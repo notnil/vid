@@ -1,0 +1,7 @@
+go test fuzz v1
+[]byte("some samples t\xd1\xd1\xd1\xd1\xd1\xd1\xd1\xd1 a pic")
+byte('c')
+byte('\x1b')
+byte('\x06')
+byte('\x02')
+uint16(93)

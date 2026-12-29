@@ -1,11 +1,13 @@
 package h264
 
+import "github.com/notnil/vid/internal/look"
+
 // The encoder works on blocks 16 samples wide without gaps between the rows:
 // 16x16 for luma, and 16x8 for chroma, with Cb on the left and Cr on the right.
 // Rows holds eight rows of them.
 type (
-	strip = [64]uint8  // four rows, or four 4x4 blocks
-	rows  = [128]uint8 // eight rows, or two 8x8 blocks
+	strip = [64]uint8 // four rows, or four 4x4 blocks
+	rows  = look.Rows // eight rows, or two 8x8 blocks
 )
 
 // encKernels are the inner loops of the encoder. Transformed blocks are
@@ -39,34 +41,19 @@ type encKernels struct {
 	// half filters n samples of a row at o of p for the planes of half
 	// positions: right, below, and both.
 	half func(right, below, both []uint8, p []uint8, o, stride, n int)
-	// shrink halves two rows in both directions.
-	shrink func(dst, a, b []uint8)
-	// variance adds up the samples of eight rows, and their squares, for both
-	// halves.
-	variance func(p []uint8, stride int) (sum, square [2]uint32)
 }
 
 func newEncKernels() encKernels {
+	l := look.NewKernels()
 	k := encKernels{
-		sad: sadScalar, satd: satdScalar, satd4: satd4Scalar, satd8: satd8Scalar, ssd: ssdScalar,
+		sad: l.SAD, satd: l.SATD, satd4: satd4Scalar, satd8: satd8Scalar, ssd: ssdScalar,
 		forward4: forward4Scalar, forward8: forward8Scalar, inverse4: inverse4Scalar, inverse8: inverse8Scalar,
 		quant: quantScalar, scale: scaleScalar,
-		average: averageScalar, load: loadScalar, store: storeScalar,
-		half: halfScalar, shrink: shrinkScalar, variance: varianceScalar,
+		average: l.Average, load: loadScalar, store: storeScalar,
+		half: halfScalar,
 	}
 	vectorizeEnc(&k)
 	return k
-}
-
-func sadScalar(src *rows, ref []uint8, stride int) (l, r int32) {
-	for y := range 8 {
-		a, b := src[16*y:][:16], ref[y*stride:][:16]
-		for x := range 8 {
-			l += abs(int32(a[x]) - int32(b[x]))
-			r += abs(int32(a[8+x]) - int32(b[8+x]))
-		}
-	}
-	return l, r
 }
 
 func hadamard4(d *[16]int32) (sum int32) {
@@ -92,22 +79,6 @@ func satd4Scalar(a, b *strip, out *[4]int32) {
 		}
 		out[i] = hadamard4(&d) >> 1
 	}
-}
-
-func satdScalar(src *rows, ref []uint8, stride int) (l, r int32) {
-	for i := range 8 {
-		var d [16]int32
-		x, y := i&3*4, i>>2*4
-		for k := range d {
-			d[k] = int32(src[16*(y+k>>2)+x+k&3]) - int32(ref[(y+k>>2)*stride+x+k&3])
-		}
-		if s := hadamard4(&d); x < 8 {
-			l += s
-		} else {
-			r += s
-		}
-	}
-	return l >> 1, r >> 1
 }
 
 func satd8Scalar(a, b *rows) (l, r int32) {
@@ -252,15 +223,6 @@ func scaleScalar(c, level *[16]int16, factor *[16]int16) {
 	}
 }
 
-func averageScalar(dst *rows, a []uint8, as int, b []uint8, bs int) {
-	for y := range 8 {
-		d, s, t := dst[16*y:][:16], a[y*as:][:16], b[y*bs:][:16]
-		for x := range d {
-			d[x] = uint8((int(s[x]) + int(t[x]) + 1) >> 1)
-		}
-	}
-}
-
 func loadScalar(dst *rows, a []uint8, as int) {
 	for y := range 8 {
 		*(*[16]uint8)(dst[16*y:]) = *(*[16]uint8)(a[y*as:])
@@ -287,21 +249,4 @@ func halfScalar(right, below, both, p []uint8, o, stride, n int) {
 		below[x] = uint8(clip((t[2]+16)>>5, 0, 255))
 		both[x] = uint8(clip((tap(t[0], t[1], t[2], t[3], t[4], t[5])+512)>>10, 0, 255))
 	}
-}
-
-func shrinkScalar(dst, a, b []uint8) {
-	for x := range dst {
-		l, r := (int(a[2*x])+int(b[2*x])+1)>>1, (int(a[2*x+1])+int(b[2*x+1])+1)>>1
-		dst[x] = uint8((l + r + 1) >> 1)
-	}
-}
-
-func varianceScalar(p []uint8, stride int) (sum, square [2]uint32) {
-	for y := range 8 {
-		for x, v := range p[y*stride:][:16] {
-			sum[x>>3] += uint32(v)
-			square[x>>3] += uint32(v) * uint32(v)
-		}
-	}
-	return sum, square
 }

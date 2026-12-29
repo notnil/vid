@@ -1,9 +1,14 @@
 package h264
 
-import "math/bits"
+import (
+	"math/bits"
+
+	"github.com/notnil/vid/internal/look"
+)
 
 // tuning is how much effort the encoder makes.
 type tuning struct {
+	noise         int  // skip a macroblock at once if what is left is worth less than this
 	refs          int  // reference pictures for each list
 	span          int  // steps of the hexagon search
 	half, quarter int  // steps of the refinement
@@ -31,7 +36,7 @@ type encWorker struct {
 	tune   *tuning
 	e      binEncoder // the output
 	count  binEncoder // for estimates
-	src    *source
+	src    *look.Frame
 	cur    *surface
 	refs   [2][]*surface
 	number int
@@ -103,9 +108,13 @@ func (x *encWorker) setQP(qp int) {
 func (x *encWorker) loadSource() {
 	w := 16 * x.mbw
 	o := 16*x.mby*w + 16*x.mbx
-	x.k.load((*rows)(x.srcY[:]), x.src.y[o:], w)
-	x.k.load((*rows)(x.srcY[128:]), x.src.y[o+8*w:], w)
-	x.k.load(&x.srcC, x.src.uv[8*x.mby*w+16*x.mbx:], w)
+	x.k.load((*rows)(x.srcY[:]), x.src.Y[o:], w)
+	x.k.load((*rows)(x.srcY[128:]), x.src.Y[o+8*w:], w)
+	for y := range 8 {
+		o := (8*x.mby+y)*w/2 + 8*x.mbx
+		*(*[8]uint8)(x.srcC[16*y:]) = *(*[8]uint8)(x.src.U[o:])
+		*(*[8]uint8)(x.srcC[16*y+8:]) = *(*[8]uint8)(x.src.V[o:])
+	}
 }
 
 // decimate4 and decimate8 are the values of single coefficients of one after a
@@ -598,12 +607,12 @@ func (x *encWorker) onlyNoise(y *[256]uint8, uv *[128]uint8) bool {
 		x.k.forward4(c, (*strip)(x.srcY[64*i:]), (*strip)(y[64*i:]))
 		for b := range 4 {
 			o := (*[16]int16)(l[16*b:])
-			if x.k.quant(o, (*[16]int16)(c[16*b:]), &x.q.factor4, &x.q.bias4[1]) {
+			if x.k.quant(o, (*[16]int16)(c[16*b:]), &x.q.factor4, &x.q.bias4[0]) {
 				var level [16]int16
 				for i, s := range &scans4[0] {
 					level[i] = o[s&15]
 				}
-				if total += worth(level[:], decimate4[:]); total >= 6 {
+				if total += worth(level[:], decimate4[:]); total >= x.tune.noise {
 					return false
 				}
 			}
