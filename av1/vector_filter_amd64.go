@@ -157,11 +157,10 @@ func filterRowsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
 		for i := -reach; i < reach; i++ {
 			v[7+i] = load(pix, o+i*st)
 		}
-		old := v
 		edgeLanes(&v, taps, l)
 		only := words(&firstOnly[n>>2&3])
 		for i := -keep; i < keep; i += 2 {
-			store2(pix, o+i*st, o+(i+1)*st, choose(only, v[7+i], old[7+i]), choose(only, v[8+i], old[8+i]))
+			store2(pix, o+i*st, o+(i+1)*st, choose(only, v[7+i], load(pix, o+i*st)), choose(only, v[8+i], load(pix, o+(i+1)*st)))
 		}
 	}
 	archsimd.ClearAVXUpperBits()
@@ -181,10 +180,10 @@ func filterColsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
 		} else {
 			colsFar(pix, o, st, m, taps, l)
 		}
+		archsimd.ClearAVXUpperBits()
 		o += m * st
 		n -= m
 	}
-	archsimd.ClearAVXUpperBits()
 }
 
 // colsNear loads eight samples of each line, lines i and i+8 together. With
@@ -355,6 +354,9 @@ var (
 )
 
 func directionVector[T sample](img []T, st int, depth uint) (int, uint32) {
+	// Numbers with zeroes around them, to be loaded at any position.
+	var one, two, side [8][32]int16
+
 	mid, scale := splat(128), splat(1<<(16-depth&15))
 	at := func(i int) i16 {
 		v := load8x2(img, i*st, (i+4)*st)
@@ -365,11 +367,9 @@ func directionVector[T sample](img []T, st int, depth uint) (int, uint32) {
 	}
 	r0, r1, r2, r3 := at(0), at(1), at(2), at(3) // lines i and i+4
 
-	// Numbers with zeroes around them, to be loaded at any position.
-	var one, two, side [8][32]int16
 	put := func(t *[8][32]int16, i, j int, v i16) {
-		v.GetLo().StoreArray((*[8]int16)(t[i&7][8:]))
-		v.GetHi().StoreArray((*[8]int16)(t[j&7][8:]))
+		v.ConcatPermute128Scalars(0, 2, i16{}).StoreArray((*[16]int16)(t[i&7][8:]))
+		v.ConcatPermute128Scalars(1, 2, i16{}).StoreArray((*[16]int16)(t[j&7][8:]))
 	}
 	put(&one, 0, 4, r0)
 	put(&one, 1, 5, r1)

@@ -10,6 +10,7 @@ type filterSpace[T sample] struct {
 	src    [3]plane[T] // lines as they are before CDEF
 	top    [3]int      // the first of these
 	block  cdefBlock
+	params cdefParams
 	edges  [3][]T // lines around the stripes that are restored
 	lr     *lrScratch
 	stripe []T // with a border of three samples

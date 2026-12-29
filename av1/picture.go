@@ -54,6 +54,7 @@ type picture struct {
 
 	identity bool // the planes are green, blue and red
 	damaged  atomic.Bool
+	suspect  bool // depends on a picture that is damaged or lost; to be read once done
 	done     chan struct{}
 	users    atomic.Int32
 	par.Gate // rows of luma that are final, chroma included
@@ -111,15 +112,19 @@ type plane[T sample] struct {
 }
 
 func planesOf[T sample](p *picture) (pl [3]plane[T]) {
+	for c := range p.planes() {
+		pl[c] = planeOf[T](p, c)
+	}
+	return
+}
+
+func planeOf[T sample](p *picture, c int) plane[T] {
 	q, ok := any(&p.p8).(*[3][]T)
 	if !ok {
 		q = any(&p.p16).(*[3][]T)
 	}
-	for c := range p.planes() {
-		sx, sy := subOf(c, p.ssx), subOf(c, p.ssy)
-		pl[c] = plane[T]{q[c], p.stride[c], (p.w + sx) >> sx, (p.h.h + sy) >> sy}
-	}
-	return
+	sx, sy := subOf(c, p.ssx), subOf(c, p.ssy)
+	return plane[T]{q[c], p.stride[c], (p.w + sx) >> sx, (p.h.h + sy) >> sy}
 }
 
 func (p *picture) image() image.Image {

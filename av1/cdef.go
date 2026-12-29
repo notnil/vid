@@ -119,7 +119,8 @@ func (r *builder[T]) cdefBlock(p, x, y, w, h, pri, sec, dir, damping int) {
 	if p > 0 {
 		pw, ph = pw>>d.sx, ph>>d.sy
 	}
-	c := cdefParams{pri: int32(pri), sec: int32(sec), dir: dir}
+	c := &r.filter.params
+	*c = cdefParams{pri: int32(pri), sec: int32(sec), dir: dir}
 	if x >= 2 && y >= 2 && x+w+2 <= pw && y+h+2 <= ph {
 		o := (y-2-top)*st + x - 2
 		r.k.around(tmp, src.pix, o, st, h)
@@ -148,7 +149,7 @@ func (r *builder[T]) cdefBlock(p, x, y, w, h, pri, sec, dir, damping int) {
 	if sec != 0 {
 		c.secShift = uint8(damping - log2(uint32(sec)))
 	}
-	r.k.cdef(dst.pix[y*dst.stride+x:], dst.stride, tmp, w, h, &c)
+	r.k.cdef(dst.pix[y*dst.stride+x:], dst.stride, tmp, w, h, c)
 }
 
 type cdefParams struct {

@@ -49,6 +49,7 @@ type Decoder struct {
 	noGrain bool
 	idle    chan *job
 	made    int
+	lost    bool // a picture since the last key frame
 	queue   []shown
 	out     []*vid.Frame
 }
@@ -88,6 +89,9 @@ func (d *Decoder) Decode(p vid.Packet) ([]*vid.Frame, error) {
 	d.h = nil
 	first := len(d.queue)
 	err := d.units(p)
+	if err != nil {
+		d.lost = true
+	}
 	// Of the layers of a picture only the last is shown.
 	if d.seq != nil && d.seq.opIdc[0]>>8 > 1 {
 		for len(d.queue) > first+1 {
@@ -325,6 +329,10 @@ func (d *Decoder) start(h *frameHeader) *picture {
 			j.prev = j.refs[h.primary]
 		}
 	}
+	if h.typ == frameKey && h.show {
+		d.lost = false
+	}
+	cur.suspect = d.lost
 	d.store(cur, h.refresh)
 	if h.show {
 		cur.retain()
@@ -377,7 +385,7 @@ func (d *Decoder) collect(keep int) {
 		}
 		d.queue = append(d.queue[:0], d.queue[1:]...)
 		f := s.frame
-		f.Image, f.Damaged, f.OnRelease = s.image(), s.damaged.Load(), s.release
+		f.Image, f.Damaged, f.OnRelease = s.image(), s.suspect || s.damaged.Load(), s.release
 		d.out = append(d.out, &f)
 	}
 }

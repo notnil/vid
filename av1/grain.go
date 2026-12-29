@@ -103,6 +103,7 @@ func (d *Decoder) withGrain(p *picture, g *filmGrain) *picture {
 		} else {
 			layGrain[uint8](q, p, g, d.limit)
 		}
+		q.suspect = p.suspect
 		q.damaged.Store(p.damaged.Load())
 		p.release()
 		close(q.done)

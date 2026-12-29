@@ -7,11 +7,13 @@ import (
 	"runtime"
 	"testing"
 
+	gen2av1 "github.com/gen2brain/gav1d/av1"
 	"github.com/gen2brain/h264/avc"
 	"github.com/gen2brain/h265/hevc"
 	gen2vp8 "github.com/gen2brain/vpx/vp8"
 	gen2vp9 "github.com/gen2brain/vpx/vp9"
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/av1"
 	"github.com/notnil/vid/h264"
 	"github.com/notnil/vid/h265"
 	"github.com/notnil/vid/ivf"
@@ -242,6 +244,46 @@ func thesyncim9(b *testing.B, data []byte) int {
 	return n
 }
 
+func ours1(b *testing.B, data []byte) int {
+	r, err := ivf.NewReader(bytes.NewReader(data))
+	if err != nil {
+		b.Fatal(err)
+	}
+	return decode(b, r, av1.NewDecoder(nil))
+}
+
+// gen2brain1 takes pictures a few packets late, so that the decoder can work
+// on several at a time.
+func gen2brain1(b *testing.B, data []byte) int {
+	cpus := runtime.GOMAXPROCS(0)
+	d := gen2av1.Decoder{Threads: cpus, FrameThreads: cpus}
+	n, waiting := 0, 0
+	take := func() error {
+		p, err := d.Receive()
+		if p != nil {
+			p.Release()
+			n++
+		}
+		waiting--
+		return err
+	}
+	packets(b, data, func(p []byte) error {
+		if err := d.Send(p); err != nil {
+			return err
+		}
+		if waiting++; waiting >= cpus {
+			return take()
+		}
+		return nil
+	})
+	for waiting > 0 {
+		if err := take(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return n
+}
+
 type library struct {
 	name   string
 	decode func(*testing.B, []byte) int
@@ -261,6 +303,10 @@ func BenchmarkVP8Decode(b *testing.B) {
 
 func BenchmarkVP9Decode(b *testing.B) {
 	compare(b, "VP9_FILE", library{"notnil", ours9}, library{"gen2brain", gen2brain9}, library{"thesyncim", thesyncim9})
+}
+
+func BenchmarkAV1Decode(b *testing.B) {
+	compare(b, "AV1_FILE", library{"notnil", ours1}, library{"gen2brain", gen2brain1})
 }
 
 func compare(b *testing.B, file string, list ...library) {

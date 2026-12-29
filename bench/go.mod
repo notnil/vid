@@ -3,6 +3,7 @@ module github.com/notnil/vid/bench
 go 1.27.4
 
 require (
+	github.com/gen2brain/gav1d v0.4.1
 	github.com/gen2brain/h264 v0.1.3
 	github.com/gen2brain/h265 v0.3.4
 	github.com/gen2brain/vpx v0.4.1

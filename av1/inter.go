@@ -8,6 +8,7 @@ type interSpace[T sample] struct {
 	pair   [2][128 * 128]int16          // predictions with more precision
 	mask   [128 * 128]uint8
 	lap    [64 * 128]T // what is blended in
+	warped [64]int16
 	border [borderStride * (2*128 + 16)]T
 }
 
@@ -248,7 +249,7 @@ func taps(typ uint8, size, frac int) *[8]int8 {
 func (r *builder[T]) move(to target[T], p, x, y, w, h, ref int, v mv, filter [2]uint8) {
 	d := r.d
 	from := d.refs[ref]
-	pl := planesOf[T](from)[p]
+	pl := planeOf[T](from, p)
 	sx, sy := subOf(p, d.sx), subOf(p, d.sy)
 	if d.scales[ref].on {
 		r.moveScaled(to, &pl, from, x, y, w, h, sx, sy, &d.scales[ref], v, filter)
@@ -322,10 +323,10 @@ func (r *builder[T]) moveScaled(to target[T], pl *plane[T], from *picture, x, y,
 func (r *builder[T]) warpPlane(to target[T], p, x, y, w, h, ref int, m *warp) {
 	d := r.d
 	from := d.refs[ref]
-	pl := planesOf[T](from)[p]
+	pl := planeOf[T](from, p)
 	sx, sy := subOf(p, d.sx), subOf(p, d.sy)
 	a := &m.abcd
-	var tmp [64]int16
+	tmp := &r.inter.warped
 	for j := 0; j < h; j += 8 {
 		cy := int64(y+j+4) << sy
 		for i := 0; i < w; i += 8 {
@@ -345,7 +346,7 @@ func (r *builder[T]) warpPlane(to target[T], p, x, y, w, h, ref int, m *warp) {
 				o = 3*stride + 3
 			}
 			if to.pair != nil {
-				r.k.warpPair(&tmp, src, o, stride, a, fx, fy, r.depth)
+				r.k.warpPair(tmp, src, o, stride, a, fx, fy, r.depth)
 				for k := range 8 {
 					copy(to.pair[(j+k)*w+i:][:8], tmp[k*8:])
 				}

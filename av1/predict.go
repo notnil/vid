@@ -54,9 +54,11 @@ func (r *builder[T]) predict(dst []T, st, p, mode, delta, x, y, tw, th int, have
 			flat(dst, st, w, h, v)
 			return
 		}
-		src := above[1:][:w]
-		for j := range h {
-			copy(dst[j*st:][:w], src)
+		n := min(w, (x1-x)*4)
+		copy(dst[:n], above[1:])
+		fill(dst[n:w], above[n])
+		for j := 1; j < h; j++ {
+			copy(dst[j*st:][:w], dst[:w])
 		}
 		return
 	case horPred:
@@ -68,8 +70,9 @@ func (r *builder[T]) predict(dst []T, st, p, mode, delta, x, y, tw, th int, have
 			flat(dst, st, w, h, v)
 			return
 		}
+		n := min(h, (y1-y)*4)
 		for j := range h {
-			fill(dst[j*st:][:w], pix[o+j*ps-1])
+			fill(dst[j*st:][:w], pix[o+min(j, n-1)*ps-1])
 		}
 		return
 	case dcPred:

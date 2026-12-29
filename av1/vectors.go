@@ -436,46 +436,26 @@ func (t *tile) findMVs(ref [2]int8, bs int, edges uint8) (int, int) {
 
 	if s.n < 2 && ref[0] > 0 {
 		// Vectors for other references are better than none.
-		near := func(fn func(b *refBlock) bool) {
-			n := min(w, h)
-			if rows >= 0 {
-				for x := 0; x < n; {
-					b := &d.grid[o-st+x]
-					if !fn(b) {
-						return
-					}
-					x += int(blockDimensions[b.bs][0])
-				}
+		var list [32]*refBlock
+		k, n := 0, min(w, h)
+		if rows >= 0 {
+			for x := 0; x < n; k++ {
+				b := &d.grid[o-st+x]
+				list[k&31] = b
+				x += int(blockDimensions[b.bs][0])
 			}
-			if cols >= 0 {
-				for y := 0; y < n; {
-					b := &d.grid[o-1+y*st]
-					if !fn(b) {
-						return
-					}
-					y += int(blockDimensions[b.bs][1])
-				}
+		}
+		if cols >= 0 {
+			for y := 0; y < n; k++ {
+				b := &d.grid[o-1+y*st]
+				list[k&31] = b
+				y += int(blockDimensions[b.bs][1])
 			}
 		}
 		if ref[1] > 0 {
-			s.extendPair(d, near, &whole)
+			s.extendPair(d, list[:k], &whole)
 		} else {
-			near(func(b *refBlock) bool {
-				for i, r := range b.ref {
-					if r <= 0 {
-						break
-					}
-					m := b.mv[i]
-					if d.motion.after[r] != d.motion.after[ref[0]] {
-						m = m.neg()
-					}
-					if s.n == 0 || s.c[0].mv[0] != m && (s.n < 2 || s.c[1].mv[0] != m) {
-						s.c[s.n] = mvCandidate{[2]mv{m}, 2}
-						s.n++
-					}
-				}
-				return s.n < 2
-			})
+			s.extend(d, list[:k])
 		}
 	}
 
@@ -493,11 +473,34 @@ func (t *tile) findMVs(ref [2]int8, bs int, edges uint8) (int, int) {
 	return s.n, ctx
 }
 
+// extend adds the vectors of other references.
+func (s *mvStack) extend(d *job, near []*refBlock) {
+	after := &d.motion.after
+	for _, b := range near {
+		for i, r := range b.ref {
+			if r <= 0 {
+				break
+			}
+			m := b.mv[i]
+			if after[r] != after[s.ref[0]] {
+				m = m.neg()
+			}
+			if s.n == 0 || s.c[0].mv[0] != m && (s.n < 2 || s.c[1].mv[0] != m) {
+				s.c[s.n] = mvCandidate{[2]mv{m}, 2}
+				s.n++
+			}
+		}
+		if s.n >= 2 {
+			return
+		}
+	}
+}
+
 // extendPair makes pairs of vectors out of those for other references.
-func (s *mvStack) extendPair(d *job, near func(func(*refBlock) bool), whole *[2]mv) {
+func (s *mvStack) extendPair(d *job, near []*refBlock, whole *[2]mv) {
 	var same, other [2][2]mv
 	var ns, no [2]int
-	near(func(b *refBlock) bool {
+	for _, b := range near {
 		for i, r := range b.ref {
 			if r <= 0 {
 				break
@@ -519,8 +522,7 @@ func (s *mvStack) extendPair(d *job, near func(func(*refBlock) bool), whole *[2]
 				}
 			}
 		}
-		return true
-	})
+	}
 	for k := range same {
 		n := ns[k]
 		n += copy(same[k][n:], other[k][:no[k]])

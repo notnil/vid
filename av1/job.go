@@ -86,6 +86,12 @@ func (d *job) run() {
 		d.b8.build(d)
 	}
 	d.p.Advance(math.MaxInt32)
+	for _, r := range d.refs {
+		if r != nil {
+			<-r.done
+			d.p.suspect = d.p.suspect || r.suspect || r.damaged.Load()
+		}
+	}
 	close(d.p.done)
 	for i, r := range d.refs {
 		if r != nil {
