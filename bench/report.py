@@ -136,11 +136,11 @@ class AV1(Codec):
     streams = ['niklas', 'crowd', 'sports1080', 'crowd10']
     about = 'aomenc in two passes at 8 bits, and `crowd10` at 10 bits'
     decoders = {'notnil': 'notnil/vid', 'gen2brain': 'gen2brain/gav1d'}
-    encoders = ['effort 1', 'effort 3', 'effort 5', 'effort 7', 'effort 9', 'aomenc cpu-used 6', 'aomenc cpu-used 4',
+    encoders = ['effort 1', 'effort 2', 'effort 3', 'effort 5', 'effort 7', 'aomenc cpu-used 6', 'aomenc cpu-used 4',
                 'SVT-AV1 preset 10', 'SVT-AV1 preset 8', 'SVT-AV1 preset 5', 'effort 5, key frames', 'gen2brain/gav1d']
-    other = {'gen2brain/gav1d': ['-lib', 'gen2brain'], 'effort 5, key frames': ['-e', '5', '-key', '1']}
-    otherqs, otherspeed = {}, {}
-    note = 'gen2brain/gav1d makes key frames only. For it there is a line for this library with key frames only as well.'
+    other = {'gen2brain/gav1d': ['-lib', 'gen2brain', '-e', '4'], 'effort 5, key frames': ['-e', '5', '-key', '1']}
+    otherqs, otherspeed = {'gen2brain': [70, 120, 170, 220]}, {'gen2brain/gav1d': 120}
+    note = 'gen2brain/gav1d makes key frames only, here with speed 4 of 0 to 10. For it there is a line for this library with key frames only as well. Efforts 8 and 9 take longer than 7 and save about 1%.'
 
     @classmethod
     def title(cls):
@@ -162,7 +162,7 @@ class AV1(Codec):
 
     @classmethod
     def levels(cls, name):
-        return cls.refqs if name.startswith(cls.ref) else cls.qs
+        return cls.refqs if name.startswith(cls.ref) else cls.otherqs.get(name.split('/')[0], cls.qs)
 
 
 def sh(cmd, **env):

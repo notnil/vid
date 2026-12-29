@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	gav1d "github.com/gen2brain/gav1d/av1"
 	"github.com/gen2brain/h265/hevc"
 	gen2vp8 "github.com/gen2brain/vpx/vp8"
 	"github.com/notnil/vid"
@@ -128,6 +129,8 @@ func main() {
 		} else {
 			govpxVP8(frames, h, *q, cpu, *workers, add)
 		}
+	} else if *codec == "av1" && *lib == "gen2brain" {
+		gen2brainAV1(frames, h, *q, *effort, *workers, add)
 	} else if *lib == "gen2brain" {
 		out = gen2brainEncode(frames, h, *q)
 	} else if *lib != "vid" {
@@ -171,6 +174,19 @@ func gen2brainEncode(frames []*vid.Frame, h y4m.Header, q int) (out []byte) {
 		out = append(out, hevc.MarshalAnnexB(p)...)
 	}
 	return out
+}
+
+// gen2brainAV1 encodes with github.com/gen2brain/gav1d, which has key frames only.
+func gen2brainAV1(frames []*vid.Frame, h y4m.Header, q, speed, workers int, add func([]vid.Packet, error)) {
+	for _, f := range frames {
+		m := f.Image.(*image.YCbCr)
+		data := gav1d.Encode(gav1d.EncodeConfig{Width: h.Width, Height: h.Height, BitDepth: 8, QIndex: q, Speed: speed, Threads: workers,
+			Src: m.Y, SrcStride: m.YStride, SrcU: m.Cb, SrcV: m.Cr, SrcUVStride: m.CStride})
+		if len(data) == 0 {
+			log.Fatal("gav1d: no data")
+		}
+		add([]vid.Packet{{Data: data, PTS: f.PTS, DTS: f.PTS, Key: true}}, nil)
+	}
 }
 
 // oops1 encodes with github.com/oops1/go.264, with its defaults or with all

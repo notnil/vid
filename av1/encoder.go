@@ -149,7 +149,11 @@ func NewEncoder(o EncoderOptions) (*Encoder, error) {
 		return nil, errors.New("av1: options out of range")
 	}
 	e := &Encoder{o: o, tune: efforts[o.Effort], lastLevel: [3]int{-1, -1, -1}, seq: newSequence(o.Width, o.Height)}
-	e.keys = efforts[min(o.Effort+2, 9)]
+	e.keys = e.tune
+	if o.KeyInterval != 1 {
+		// Later frames profit from good key frames.
+		e.keys = efforts[min(o.Effort+2, 9)]
+	}
 	if o.LowLatency {
 		e.tune.ahead = 0
 	}

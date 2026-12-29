@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/av1"
+	"github.com/notnil/vid/mp4"
 	"github.com/notnil/vid/vp8"
 	"github.com/notnil/vid/vp9"
 )
@@ -34,13 +36,16 @@ func TestEncoders(t *testing.T) {
 		}
 		return &vid.Frame{Image: m, PTS: time.Duration(i) * 40 * time.Millisecond, Duration: 40 * time.Millisecond}
 	}
-	for _, codec := range []vid.Codec{vid.VP8, vid.VP9} {
+	for i, codec := range []vid.Codec{vid.VP8, vid.VP9, vid.AV1, vid.VP9, vid.AV1} {
 		var e vid.Encoder
 		var err error
-		if codec == vid.VP8 {
+		switch codec {
+		case vid.VP8:
 			e, err = vp8.NewEncoder(vp8.EncoderOptions{Width: w, Height: h, RateNum: 25, RateDen: 1})
-		} else {
+		case vid.VP9:
 			e, err = vp9.NewEncoder(vp9.EncoderOptions{Width: w, Height: h, RateNum: 25, RateDen: 1})
+		default:
+			e, err = av1.NewEncoder(av1.EncoderOptions{Width: w, Height: h, RateNum: 25, RateDen: 1})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -50,7 +55,12 @@ func TestEncoders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := NewWriter(f, e.Stream())
+		var out vid.Muxer
+		if i > 2 {
+			out, err = mp4.NewWriter(f, e.Stream())
+		} else {
+			out, err = NewWriter(f, e.Stream())
+		}
 		if err != nil {
 			t.Fatal(err)
 		}

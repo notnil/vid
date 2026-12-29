@@ -1,4 +1,5 @@
-// Package av1 decodes AV1 video, all profiles. Frames are decoded on several
+// Package av1 decodes AV1 video of all profiles, and encodes the main profile with
+// eight bits. Frames are decoded, and the rows of a frame encoded, on several
 // goroutines at once.
 package av1
 

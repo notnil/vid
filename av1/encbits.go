@@ -257,4 +257,3 @@ func (e *symEncoder) play(t tape, c *cdfs, fill func(kind, at int)) {
 		}
 	}
 }
-

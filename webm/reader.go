@@ -419,8 +419,11 @@ func (x *Reader) track(b []byte) error {
 	if s.Codec, ok = codecs[name]; !ok {
 		s.Codec = vid.Codec(name)
 	}
-	if s.Codec == vid.Opus {
+	switch s.Codec {
+	case vid.Opus:
 		s.Config = swapOpus(s.Config, true)
+	case vid.VP8, vid.VP9:
+		s.Config = nil // not in the form of MP4, and it holds nothing of use
 	}
 	x.streams = append(x.streams, s)
 	x.tracks = append(x.tracks, k)

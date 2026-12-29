@@ -12,12 +12,11 @@ dependencies outside the standard library.
 | `h265` | Main, Main 10 and the range extensions: 8 to 16 bits, all chroma formats, lossless | Main profile, 4:2:0, 8 bits | separate color planes, screen content coding, scalable and multiview layers |
 | `vp8` | all of it | profile 0 | |
 | `vp9` | all profiles: 8 to 12 bits, all chroma formats | profile 0: 4:2:0, 8 bits | |
+| `av1` | all profiles: 8 to 12 bits, all chroma formats, film grain, scaled references | main profile: 4:2:0, 8 bits | large scale tiles, a choice of the operating point of scalable streams |
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
 | `webm` | WebM and Matroska | WebM and Matroska, also to a stream | encryption, compressed tracks |
 | `ivf` | the format of codec test streams | the same | |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
-
-AV1 is planned.
 
 ## Install
 
@@ -72,14 +71,14 @@ if err != nil {
 out, err := mp4.NewWriter(file, enc.Stream())
 ```
 
-The encoders of `h265`, `vp8` and `vp9` take the same options, and `webm.NewWriter`
+The encoders of `h265`, `vp8`, `vp9` and `av1` take the same options, and `webm.NewWriter`
 is like that of `mp4`. Then pass each frame to `enc.Encode`
 and write the packets that it returns. At the end, do the same with those of
 `enc.Flush`, and close the writer. The [example](example_test.go) has all of it.
 
 - `Quality` is a constant rate factor. It goes from 1 to 51 for H.264, where the
   default is 23, and H.265, where it is 28. It goes from 1 to 63 for VP8, with
-  the default 30, and VP9, with 32.
+  the default 30, VP9, with 32, and AV1, with 32.
 - `Bitrate` aims for an average size instead.
 - `Effort` goes from 1, the fastest, to 9, the smallest files. The default is 5.
 - `LowLatency` returns the packet of each frame at once, for live video.
@@ -134,6 +133,8 @@ the bits.
   pictures with the hashes that are in the streams.
 - The 61 test vectors of VP8 and 314 of VP9 decode to pictures with the
   checksums that come with them.
+- 239 test vectors of AV1, and 76 streams made to use rare features, decode to the
+  same pictures as in libdav1d.
 - FFmpeg decodes what the encoders write to exactly the pictures that this
   library's decoders make of it.
 - Every decoder and demuxer is fuzzed, and so are the encoders.
@@ -142,7 +143,8 @@ To run the conformance tests, set `H264_STREAMS` to a copy of
 [these streams](https://github.com/traffaillac/h264-conformance-bitstreams), and
 `H265_STREAMS` to a directory with the `.bit` and `.md5` files of
 [these](https://github.com/kupix/bitstreams). `VP8_STREAMS` and `VP9_STREAMS` are
-directories with the test vectors of libvpx and their `.md5` files.
+directories with the test vectors of libvpx and their `.md5` files, and
+`AV1_STREAMS` is one with those of libaom.
 
 ## License
 

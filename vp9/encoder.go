@@ -175,7 +175,32 @@ func baseQuantizer(quality int) float64 {
 
 // Stream describes the output.
 func (e *Encoder) Stream() vid.Stream {
-	return vid.Stream{Codec: vid.VP9, Width: e.o.Width, Height: e.o.Height}
+	return vid.Stream{Codec: vid.VP9, Width: e.o.Width, Height: e.o.Height, Config: e.config()}
+}
+
+// levels are the limits of samples per second and per picture.
+var levels = [...]struct {
+	rate, size float64
+	level      uint8
+}{
+	{829440, 36864, 10}, {2764800, 73728, 11}, {4608000, 122880, 20}, {9216000, 245760, 21}, {20736000, 552960, 30},
+	{36864000, 983040, 31}, {83558400, 2228224, 40}, {160432128, 2228224, 41}, {311951360, 8912896, 50}, {588251136, 8912896, 51},
+	{1176502272, 8912896, 52}, {1176502272, 35651584, 60}, {2353004544, 35651584, 61}, {4706009088, 35651584, 62},
+}
+
+// config returns what a VP codec configuration box has after its version.
+func (e *Encoder) config() []byte {
+	size := float64(e.o.Width) * float64(e.o.Height)
+	rate := size * float64(e.o.RateNum) / float64(e.o.RateDen)
+	level := uint8(62)
+	for _, l := range levels {
+		if rate <= l.rate && size <= l.size {
+			level = l.level
+			break
+		}
+	}
+	const eight = 8<<4 | 1<<1 // bits, 4:2:0 with chroma at the left top, limited range
+	return []byte{0, level, eight, 2, 2, 2, 0, 0}
 }
 
 // Encode takes the next frame. Its image should be an *image.YCbCr with 4:2:0

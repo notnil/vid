@@ -98,6 +98,8 @@ func newWriter(x *Writer, streams []vid.Stream) (*Writer, error) {
 		}
 		config := s.Config
 		switch s.Codec {
+		case vid.VP8, vid.VP9:
+			config = nil // what MP4 files have is not for WebM, and nothing is needed
 		case vid.H264, vid.H265, vid.AAC, vid.AV1, vid.Opus:
 			if len(config) == 0 {
 				return nil, fmt.Errorf("webm: a stream of codec %q has no configuration", s.Codec)
