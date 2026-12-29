@@ -7,7 +7,7 @@ import json, math, os, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 DIR = os.path.abspath(sys.argv[1])
-CLIPS = [('niklas', '1280x720, 60 frames'), ('crowd', '640x360, 100 frames'), ('sports', '1080x608, 90 frames')]
+CLIPS = [('niklas', '1280x720, 60 frames'), ('crowd', '640x360, 100 frames'), ('sports', '608x1080, 90 frames')]
 STREAMS = ['niklas', 'niklas-base', 'crowd', 'sports1080']
 TMP = tempfile.mkdtemp()
 BENCH = os.path.join(TMP, 'bench')
