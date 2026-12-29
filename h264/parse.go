@@ -93,6 +93,7 @@ func (w *worker) decodeSlice(s *slice) bool {
 	}
 	useCabac := s.pps.cabac
 	if useCabac {
+		w.r = bitReader{} // residual checks it for overruns
 		start := (s.pos + 7) / 8
 		w.cabac.init(s.data[min(start, len(s.data)):])
 		table := 0
