@@ -11,7 +11,8 @@ type builder[T sample] struct {
 
 	// The last lines of the row of superblocks above, before any filter. Each
 	// starts with one unused sample.
-	lines [3][]T
+	lines      [3][]T
+	unfiltered bool // the picture itself still has them
 
 	// Bounds of the tile in units of four samples.
 	x0, x1, y0, y1 int

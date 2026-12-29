@@ -89,19 +89,19 @@ func TestSine(t *testing.T) {
 
 func TestResidual(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
-	const stride = 40
-	a, b := make([]uint8, stride*34), make([]uint8, stride*34)
+	const stride = 80
+	a, b := make([]uint8, stride*66), make([]uint8, stride*66)
 	for range 1000 {
 		for i := range a {
 			a[i], b[i] = uint8(r.Uint32()), uint8(r.Uint32())
 		}
-		n := 4 << r.IntN(4)
-		var x, y [4]Lanes
-		if residualScalar(&x, a, stride, b, stride, n) != Residual(&y, a, stride, b, stride, n) {
+		w, h := 4<<r.IntN(5), 4<<r.IntN(5)
+		var x, y [8]Lanes
+		if residualScalar(x[:], a, stride, b, stride, w, h) != Residual(y[:], a, stride, b, stride, w, h) {
 			t.Fatal("another energy")
 		}
-		for v := range n {
-			for u := range n {
+		for v := range h {
+			for u := range w {
 				if x[u>>3][v][u&7] != y[u>>3][v][u&7] {
 					t.Fatal("another difference")
 				}

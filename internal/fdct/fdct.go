@@ -60,12 +60,12 @@ func turnScalar(out, in *[8][8]float32) {
 	}
 }
 
-func residualScalar(res *[4]Lanes, src []uint8, ss int, pred []uint8, ps, n int) (sum int32) {
-	for y := range n {
-		a, b := src[y*ss:][:n], pred[y*ps:][:n]
+func residualScalar(res []Lanes, src []uint8, ss int, pred []uint8, ps, w, h int) (sum int32) {
+	for y := range h {
+		a, b := src[y*ss:][:w], pred[y*ps:][:w]
 		for x, v := range a {
 			d := int32(v) - int32(b[x])
-			res[x>>3&3][y&63][x&7] = float32(d)
+			res[x>>3][y&63][x&7] = float32(d)
 			sum += d * d
 		}
 	}

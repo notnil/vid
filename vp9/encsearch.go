@@ -667,7 +667,7 @@ func (x *encWorker) codeResidual(k *block, p *samples, limit float32) (cost floa
 // codeBlock finds the coefficients of a transform and appends them to the
 // levels. It returns the cost and the number up to the last one.
 func (x *encWorker) codeBlock(src []uint8, ss int, pred []uint8, ps, tx, kind, plane, ctx int, tokens *[6][6]tokenCost, order []unitStep) (float32, int) {
-	energy := float32(fdct.Residual(&x.fwd.res, src, ss, pred, ps, 4<<tx))
+	energy := float32(fdct.Residual(x.fwd.res[:], src, ss, pred, ps, 4<<tx, 4<<tx))
 	sc := x.sc
 	step := sc.step[plane][0]
 	// No coefficient can be larger than the energy allows.

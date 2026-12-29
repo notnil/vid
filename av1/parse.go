@@ -370,12 +370,11 @@ func (t *tile) lastSegmentID(w4, h4 int) int {
 	return int(v)
 }
 
-// segmentID reads the segment of the block at the current position.
-func (t *tile) segmentID(skipped bool) int {
-	d := t.d
-	m, st := d.segs, d.bw
+// segmentGuess returns the segment that neighbors suggest, and the context for
+// another one.
+func (t *tile) segmentGuess() (pred, ctx int) {
+	m, st := t.d.segs, t.d.bw
 	o := t.by*st + t.bx
-	pred, ctx := 0, 0
 	hasL, hasA := t.bx > t.x0, t.by > t.y0
 	switch {
 	case hasL && hasA:
@@ -395,12 +394,18 @@ func (t *tile) segmentID(skipped bool) int {
 	case hasA:
 		pred = int(m[o-st])
 	}
+	return pred, ctx
+}
+
+// segmentID reads the segment of the block at the current position.
+func (t *tile) segmentID(skipped bool) int {
+	pred, ctx := t.segmentGuess()
 	if skipped {
 		return pred
 	}
-	n := t.sym.symbol(t.cdf.m.segID[ctx][:], maxSegments-1)
-	id := unfoldSegment(n, pred, d.h.segLast+1)
-	if id < 0 || id > d.h.segLast {
+	last := t.d.h.segLast
+	id := unfoldSegment(t.sym.symbol(t.cdf.m.segID[ctx][:], maxSegments-1), pred, last+1)
+	if id < 0 || id > last {
 		return 0
 	}
 	return id
@@ -551,22 +556,7 @@ func (t *tile) block(bs int, edges uint8) bool {
 			t.interBlock(&b, w4, h4, &n)
 		} else {
 			t.intraBlock(&b, w4, h4)
-			for _, e := range [2][]int8{a.ref[0][ax : ax+bw4], a.ref[1][ax : ax+bw4]} {
-				fill(e, -1)
-			}
-			for _, e := range [2][]int8{l.ref[0][ly : ly+bh4], l.ref[1][ly : ly+bh4]} {
-				fill(e, -1)
-			}
-			fill(a.join[ax:ax+bw4], joinNone)
-			fill(l.join[ly:ly+bh4], joinNone)
-			for k := range 2 {
-				fill(a.filter[k][ax:ax+bw4], 3)
-				fill(l.filter[k][ly:ly+bh4], 3)
-			}
-			t.setGrid(&refBlock{mv: [2]mv{noMV}, ref: [2]int8{0, -1}, bs: b.bs}, w4, h4)
 		}
-		fill(a.skipMode[ax:ax+bw4], uint8(b2i(b.skipMode)))
-		fill(l.skipMode[ly:ly+bh4], uint8(b2i(b.skipMode)))
 		fill(a.segPred[ax:ax+bw4], segPred)
 		fill(l.segPred[ly:ly+bh4], segPred)
 	case h.intrabc && s.bool(&t.cdf.intrabc) != 0:
@@ -576,16 +566,64 @@ func (t *tile) block(bs int, edges uint8) bool {
 		}
 	default:
 		t.intraBlock(&b, w4, h4)
-		if h.intrabc {
-			t.setGrid(&refBlock{mv: [2]mv{noMV}, ref: [2]int8{0, -1}, bs: b.bs}, w4, h4)
-		}
 	}
+	t.note(&b)
+	return true
+}
 
+// note tells later blocks what they need to know about one of either kind.
+func (t *tile) note(b *block) {
+	dim := &blockDimensions[b.bs]
+	bw4, bh4 := int(dim[0]), int(dim[1])
+	ax, ly := t.bx-t.x0, t.by&31
+	a, l := t.above, t.left
 	fill(a.skip[ax:ax+bw4], uint8(b2i(b.skip)))
 	fill(l.skip[ly:ly+bh4], uint8(b2i(b.skip)))
 	fill(a.intra[ax:ax+bw4], uint8(b2i(!b.inter)))
 	fill(l.intra[ly:ly+bh4], uint8(b2i(!b.inter)))
-	return true
+	if !t.d.h.intra {
+		fill(a.skipMode[ax:ax+bw4], uint8(b2i(b.skipMode)))
+		fill(l.skipMode[ly:ly+bh4], uint8(b2i(b.skipMode)))
+	}
+}
+
+// noteIntra tells later blocks what they need to know about an intra block.
+func (t *tile) noteIntra(b *block) {
+	d, h := t.d, t.d.h
+	dim := &blockDimensions[b.bs]
+	bw4, bh4 := int(dim[0]), int(dim[1])
+	w4, h4 := min(bw4, d.bw-t.bx), min(bh4, d.bh-t.by)
+	ax, ly := t.bx-t.x0, t.by&31
+	a, l := t.above, t.left
+	mode := b.yMode
+	if mode == filterPred {
+		mode = dcPred
+	}
+	td := &txDims[b.tx]
+	fill(a.txIntra[ax:ax+bw4], int8(td.lw))
+	fill(l.txIntra[ly:ly+bh4], int8(td.lh))
+	fill(a.tx[ax:ax+bw4], int8(td.lw))
+	fill(l.tx[ly:ly+bh4], int8(td.lh))
+	fill(a.mode[ax:ax+bw4], mode)
+	fill(l.mode[ly:ly+bh4], mode)
+	if b.chroma {
+		cx, cy := ax>>d.sx, ly>>d.sy
+		fill(a.uvMode[cx:cx+(bw4+d.sx)>>d.sx], b.uvMode)
+		fill(l.uvMode[cy:cy+(bh4+d.sy)>>d.sy], b.uvMode)
+	}
+	if !h.intra {
+		for k := range 2 {
+			fill(a.ref[k][ax:ax+bw4], -1)
+			fill(l.ref[k][ly:ly+bh4], -1)
+			fill(a.filter[k][ax:ax+bw4], 3)
+			fill(l.filter[k][ly:ly+bh4], 3)
+		}
+		fill(a.join[ax:ax+bw4], joinNone)
+		fill(l.join[ly:ly+bh4], joinNone)
+	}
+	if !h.intra || h.intrabc {
+		t.setGrid(&refBlock{mv: [2]mv{noMV}, ref: [2]int8{0, -1}, bs: b.bs}, w4, h4)
+	}
 }
 
 func isSmooth(m uint8) bool { return m >= smoothPred && m <= smoothHPred }
@@ -693,13 +731,7 @@ func (t *tile) intraBlock(b *block, w4, h4 int) {
 		}
 	}
 
-	td := &txDims[b.tx]
-	fill(a.txIntra[ax:ax+bw4], int8(td.lw))
-	fill(l.txIntra[ly:ly+bh4], int8(td.lh))
-	fill(a.tx[ax:ax+bw4], int8(td.lw))
-	fill(l.tx[ly:ly+bh4], int8(td.lh))
-	fill(a.mode[ax:ax+bw4], uint8(mode))
-	fill(l.mode[ly:ly+bh4], uint8(mode))
+	t.noteIntra(b)
 	if h.screenContent {
 		fill(a.palY[ax:ax+bw4], b.pal[0])
 		fill(l.palY[ly:ly+bh4], b.pal[0])
@@ -711,10 +743,6 @@ func (t *tile) intraBlock(b *block, w4, h4 int) {
 				fill(l.colors[p][ly:ly+bh4], t.colors[p])
 			}
 		}
-	}
-	if b.chroma {
-		fill(a.uvMode[cx:cx+cw4], b.uvMode)
-		fill(l.uvMode[cy:cy+ch4], b.uvMode)
 	}
 }
 

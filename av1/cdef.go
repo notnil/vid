@@ -28,61 +28,67 @@ func init() {
 // samples.
 func (r *builder[T]) cdef(y0, y1 int) {
 	d := r.d
+	r.copyForCDEF(y0, y1)
+	for y := y0; y < y1; y++ {
+		for sx := range d.w64 {
+			if i := d.cdefIdx[y>>3*d.w64+sx]; i >= 0 {
+				r.cdefUnit(sx, y, y+1, d.h.cdefY[i], d.h.cdefUV[i])
+			}
+		}
+	}
+}
+
+// cdefUnit filters lines y0 to y1 of a square of 64x64 samples with strengths
+// for luma and chroma.
+func (r *builder[T]) cdefUnit(sx, y0, y1, ys, cs int) {
+	if ys|cs == 0 {
+		return
+	}
+	d := r.d
 	f := &r.filter
 	depth := r.depth - 8
 	damping := d.h.cdefDamping + depth
 	sec := func(v int) int { return (v&3 + v&3/3) << depth }
-	r.copyForCDEF(y0, y1)
+	yPri, ySec := ys>>2<<depth, sec(ys)
+	cPri, cSec := cs>>2<<depth, sec(cs)
 	for y := y0; y < y1; y++ {
 		coded := d.coded[y*(d.bw>>1):][:d.bw>>1]
-		for sx := range d.w64 {
-			idx := d.cdefIdx[y>>3*d.w64+sx]
-			if idx < 0 {
+		for x := sx * 8; x < min(sx*8+8, len(coded)); x++ {
+			if !coded[x] {
 				continue
 			}
-			ys, cs := d.h.cdefY[idx], d.h.cdefUV[idx]
-			if ys|cs == 0 {
-				continue
+			dir, variance := 0, uint32(0)
+			if yPri|cPri != 0 {
+				src := &f.src[0]
+				dir, variance = r.k.direction(src.pix[(y*8-f.top[0])*src.stride+x*8:], src.stride, uint(depth))
 			}
-			yPri, ySec := ys>>2<<depth, sec(ys)
-			cPri, cSec := cs>>2<<depth, sec(cs)
-			for x := sx * 8; x < min(sx*8+8, len(coded)); x++ {
-				if !coded[x] {
-					continue
-				}
-				dir, variance := 0, uint32(0)
-				if yPri|cPri != 0 {
-					src := &f.src[0]
-					dir, variance = r.k.direction(src.pix[(y*8-f.top[0])*src.stride+x*8:], src.stride, uint(depth))
-				}
-				if ys != 0 {
-					pri := 0
-					if yPri != 0 && variance != 0 {
-						i := 0
-						if variance>>6 != 0 {
-							i = min(log2(variance>>6), 12)
-						}
-						pri = (yPri*(4+i) + 8) >> 4
+			if ys != 0 {
+				pri := 0
+				if yPri != 0 && variance != 0 {
+					i := 0
+					if variance>>6 != 0 {
+						i = min(log2(variance>>6), 12)
 					}
-					if pri|ySec != 0 {
-						k := dir
-						if yPri == 0 {
-							k = 0
-						}
-						r.cdefBlock(0, x*8, y*8, 8, 8, pri, ySec, k, damping)
+					pri = (yPri*(4+i) + 8) >> 4
+				}
+				if pri|ySec != 0 {
+					k := dir
+					if yPri == 0 {
+						k = 0
+					}
+					r.cdefBlock(0, x*8, y*8, 8, 8, pri, ySec, k, damping)
+				}
+			}
+			if cs != 0 && !d.s.mono {
+				k := 0
+				if cPri != 0 {
+					k = dir
+					if d.layout == layout422 {
+						k = int([8]uint8{7, 0, 2, 4, 5, 6, 6, 6}[dir])
 					}
 				}
-				if cs != 0 && !d.s.mono {
-					k := 0
-					if cPri != 0 {
-						k = dir
-						if d.layout == layout422 {
-							k = int([8]uint8{7, 0, 2, 4, 5, 6, 6, 6}[dir])
-						}
-					}
-					for p := 1; p < 3; p++ {
-						r.cdefBlock(p, x*8>>d.sx, y*8>>d.sy, 8>>d.sx, 8>>d.sy, cPri, cSec, k, damping-1)
-					}
+				for p := 1; p < 3; p++ {
+					r.cdefBlock(p, x*8>>d.sx, y*8>>d.sy, 8>>d.sx, 8>>d.sy, cPri, cSec, k, damping-1)
 				}
 			}
 		}

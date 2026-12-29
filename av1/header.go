@@ -489,7 +489,11 @@ func (d *Decoder) parseHeader(r *bitReader, tid, sid int) (*frameHeader, int, er
 	h.txSwitchable = !h.allLossless && r.flag()
 	if !h.intra {
 		h.compound = r.flag()
-		if d.pairSkipRefs(h) {
+		var hints [7]int
+		for i, n := range h.refs {
+			hints[i] = d.refs[n].h.hint
+		}
+		if h.pairSkipRefs(s, &hints) {
 			h.skipMode = r.flag()
 		}
 		h.warped = !h.resilient && s.warped && r.flag()
@@ -650,22 +654,21 @@ func (d *Decoder) inferRefs(h *frameHeader, last, gold int) {
 }
 
 // pairSkipRefs finds the references of blocks in skip mode: the nearest on
-// either side, or the two nearest in the past.
-func (d *Decoder) pairSkipRefs(h *frameHeader) bool {
-	s := d.seq
+// either side, or the two nearest in the past. hints are the positions of the
+// references.
+func (h *frameHeader) pairSkipRefs(s *seqHeader, hints *[7]int) bool {
 	if !h.compound || !s.orderHint {
 		return false
 	}
 	before, after, before2 := -1, -1, -1
-	hint := func(i int) int { return d.refs[h.refs[i]].h.hint }
 	for i := range h.refs {
-		switch v := s.distance(hint(i), h.hint); {
+		switch v := s.distance(hints[i], h.hint); {
 		case v > 0:
-			if after < 0 || s.distance(hint(i), hint(after)) < 0 {
+			if after < 0 || s.distance(hints[i], hints[after]) < 0 {
 				after = i
 			}
 		case v < 0:
-			if before < 0 || s.distance(hint(i), hint(before)) > 0 {
+			if before < 0 || s.distance(hints[i], hints[before]) > 0 {
 				before = i
 			}
 		}
@@ -675,7 +678,7 @@ func (d *Decoder) pairSkipRefs(h *frameHeader) bool {
 	}
 	if after < 0 {
 		for i := range h.refs {
-			if s.distance(hint(i), hint(before)) < 0 && (before2 < 0 || s.distance(hint(i), hint(before2)) > 0) {
+			if s.distance(hints[i], hints[before]) < 0 && (before2 < 0 || s.distance(hints[i], hints[before2]) > 0) {
 				before2 = i
 			}
 		}

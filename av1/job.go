@@ -218,7 +218,7 @@ func (d *job) prepare() bool {
 	for i := range d.parts {
 		d.tiles[i].start(d, i)
 	}
-	if d.lf[0] != nil {
+	if d.lf[0] != nil && len(d.parts) > 0 {
 		d.flatLvl = d.tiles[0].lvl[0][0][0]
 	}
 	return true

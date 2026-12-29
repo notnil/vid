@@ -33,11 +33,29 @@ func (s *scale) set(r *picture, w, h int) {
 }
 
 func (r *builder[T]) interBlock(c *cursor, b *block) {
+	r.predictInter(c, b)
+	if b.skip {
+		return
+	}
+	d := r.d
+	dim := &blockDimensions[b.bs]
+	bx, by := int(b.bx), int(b.by)
+	w4, h4 := min(int(dim[0]), d.bw-bx), min(int(dim[1]), d.bh-by)
+	d.eachCopied(b, w4, h4, func(tx, p, x, y int) {
+		if p == 0 {
+			r.addResidual(c, tx, 0, bx+x, by+y)
+		} else {
+			r.addResidual(c, tx, p, bx>>d.sx+x, by>>d.sy+y)
+		}
+	})
+}
+
+// predictInter predicts a block from samples elsewhere.
+func (r *builder[T]) predictInter(c *cursor, b *block) {
 	d := r.d
 	dim := &blockDimensions[b.bs]
 	bx, by := int(b.bx), int(b.by)
 	bw4, bh4 := int(dim[0]), int(dim[1])
-	w4, h4 := min(bw4, d.bw-bx), min(bh4, d.bh-by)
 	switch {
 	case d.h.intra:
 		r.copyPlane(0, bx*4, by*4, bw4*4, bh4*4, b.mv[0])
@@ -49,18 +67,8 @@ func (r *builder[T]) interBlock(c *cursor, b *block) {
 	case b.join != joinNone:
 		r.pairBlock(b, bw4, bh4)
 	default:
-		r.singleBlock(c, b, bw4, bh4, w4, h4)
+		r.singleBlock(c, b, bw4, bh4, min(bw4, d.bw-bx), min(bh4, d.bh-by))
 	}
-	if b.skip {
-		return
-	}
-	d.eachCopied(b, w4, h4, func(tx, p, x, y int) {
-		if p == 0 {
-			r.addResidual(c, tx, 0, bx+x, by+y)
-		} else {
-			r.addResidual(c, tx, p, bx>>d.sx+x, by>>d.sy+y)
-		}
-	})
 }
 
 // target is where a prediction goes: to samples, or with more precision to

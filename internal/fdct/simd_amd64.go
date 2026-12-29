@@ -101,25 +101,24 @@ func Sine(v *Lanes, lg, n int) {
 	archsimd.ClearAVXUpperBits()
 }
 
-// Residual subtracts the prediction of a square block of n samples a side from
-// the source and returns the energy of the difference. Each element of res has
-// eight columns. The slices must reach 16 samples past the start of the last
-// row.
-func Residual(res *[4]Lanes, src []uint8, ss int, pred []uint8, ps, n int) int32 {
-	if n < 8 || !hasAVX2 {
-		return residualScalar(res, src, ss, pred, ps, n)
+// Residual subtracts the prediction of a block of w by h samples from the source
+// and returns the energy of the difference. Each element of res has eight
+// columns. The slices must reach 16 samples past the start of the last row.
+func Residual(res []Lanes, src []uint8, ss int, pred []uint8, ps, w, h int) int32 {
+	if w < 8 || !hasAVX2 {
+		return residualScalar(res, src, ss, pred, ps, w, h)
 	}
 	load := func(p []uint8, o int) archsimd.Int16x16 {
 		return archsimd.LoadUint8x16Array((*[16]uint8)(p[o:])).ExtendToUint16().BitsToInt16()
 	}
 	var s archsimd.Int32x8
-	for x := 0; x < n; x += 16 {
-		l, r := &res[x>>3&3], &res[(x>>3+1)&3]
-		for y := range n {
+	for x := 0; x < w; x += 16 {
+		l, r := &res[x>>3], &res[min(x>>3+1, len(res)-1)]
+		for y := range h {
 			d := load(src, y*ss+x).Sub(load(pred, y*ps+x))
 			lo, hi := d.GetLo().ExtendToInt32(), d.GetHi().ExtendToInt32()
 			lo.ConvertToFloat32().StoreArray(&l[y&63])
-			if n == 8 {
+			if w == 8 {
 				s = s.Add(lo.Mul(lo))
 				continue
 			}

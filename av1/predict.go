@@ -17,7 +17,7 @@ func (r *builder[T]) predict(dst []T, st, p, mode, delta, x, y, tw, th int, have
 	// The samples above, with the one at the corner before them.
 	var above []T
 	if haveT {
-		if y&(d.sbStep>>sy-1) == 0 {
+		if y&(d.sbStep>>sy-1) == 0 && !r.unfiltered {
 			above = r.lines[p][x*4:]
 		} else {
 			above = pix[o-ps-1:]

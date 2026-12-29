@@ -581,12 +581,12 @@ func (x *encWorker) energy(b area, p *samples) (j float32) {
 	for y := 0; y < b.h; y += 32 {
 		for px := 0; px < b.w; px += 32 {
 			src, ss := x.plane(0, b.x+px, b.y+y)
-			j += float32(float32(fdct.Residual(&x.fwd.res, src, ss, p.y[64*y+px:], 64, min(b.w, 32))) * x.sc.inv[0])
+			j += float32(float32(fdct.Residual(x.fwd.res[:], src, ss, p.y[64*y+px:], 64, min(b.w, 32), min(b.w, 32))) * x.sc.inv[0])
 		}
 	}
 	for c := 1; c < 3; c++ {
 		src, ss := x.plane(c, b.x, b.y)
-		j += float32(float32(fdct.Residual(&x.fwd.res, src, ss, p.c[c-1][:], 32, b.w/2)) * x.sc.inv[c])
+		j += float32(float32(fdct.Residual(x.fwd.res[:], src, ss, p.c[c-1][:], 32, b.w/2, b.w/2)) * x.sc.inv[c])
 	}
 	return j
 }
@@ -642,7 +642,7 @@ func (x *encWorker) codeResidual(b area, tlg, parts int, u *unit, p *samples) (c
 // including the flag that tells if there are any.
 func (x *encWorker) codeBlock(t *txBlock, src []uint8, ss int, pred []uint8, ps, lg, c, scan int, sine bool, flag *[2]float32) (plain, best float32) {
 	n := 1 << lg
-	energy := fdct.Residual(&x.fwd.res, src, ss, pred, ps, n)
+	energy := fdct.Residual(x.fwd.res[:], src, ss, pred, ps, n, n)
 	step, inv := x.sc.step[c], x.sc.inv[c]
 	plain = float32(float32(energy) * inv)
 	at := len(x.levels)

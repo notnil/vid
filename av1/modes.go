@@ -269,19 +269,29 @@ func (t *tile) pairRefs(n *around) (r [2]int8) {
 func (t *tile) candidate(from, n int) int {
 	i := from
 	for i < from+2 && n > i+1 {
-		c := &t.stack.c
-		ctx := 0
-		if c[i].weight >= 640 {
-			ctx = b2i(c[i+1].weight < 640)
-		} else if c[i+1].weight < 640 {
-			ctx = 2
-		}
-		if t.sym.bool(&t.cdf.mi.drlBit[ctx]) == 0 {
+		if t.sym.bool(&t.cdf.mi.drlBit[t.stack.furtherContext(i)]) == 0 {
 			break
 		}
 		i++
 	}
 	return i
+}
+
+// furtherContext is the context for whether to go on from the i-th candidate.
+func (s *mvStack) furtherContext(i int) int {
+	if s.c[i].weight >= 640 {
+		return b2i(s.c[i+1].weight < 640)
+	}
+	return 2 * b2i(s.c[i+1].weight < 640)
+}
+
+// averageContext is the context for whether both pictures of a pair count the
+// same.
+func (t *tile) averageContext(ref [2]int8, n *around) int {
+	d := t.d
+	one := func(e *edgeState, i int) int { return b2i(e.join[i] >= joinAverage || e.ref[0][i] == 6) }
+	dist := func(r int8) int { return abs(d.s.distance(d.p.refHints[r], d.h.hint)) }
+	return 3*b2i(dist(ref[0]) == dist(ref[1])) + one(n.a, n.x) + one(n.l, n.y)
 }
 
 // readJoin reads how to join the predictions of a pair.
@@ -303,10 +313,7 @@ func (t *tile) readJoin(b *block, n *around) {
 	if !masked {
 		b.join = joinAverage
 		if d.s.jointComp {
-			one := func(e *edgeState, i int) int { return b2i(e.join[i] >= joinAverage || e.ref[0][i] == 6) }
-			dist := func(r int8) int { return abs(d.s.distance(d.p.refHints[r], d.h.hint)) }
-			c := 3*b2i(dist(b.ref[0]) == dist(b.ref[1])) + one(n.a, n.x) + one(n.l, n.y)
-			b.join = joinDistance + uint8(s.bool(&m.jntComp[c]))
+			b.join = joinDistance + uint8(s.bool(&m.jntComp[t.averageContext(b.ref, n)]))
 		}
 		return
 	}
@@ -428,7 +435,7 @@ func (t *tile) interBlock(b *block, w4, h4 int, n *around) {
 			}
 		}
 		t.readBlend(b)
-		t.readMotion(b, w4, h4, n)
+		t.readMotion(b, n)
 		fractions = fractions && b.motion != motionWarped
 	}
 
@@ -447,35 +454,50 @@ func (t *tile) interBlock(b *block, w4, h4 int, n *around) {
 	t.out.blocks = append(t.out.blocks, *b)
 	t.interResidual(b, w4, h4)
 
+	t.noteInter(b)
+	if d.lf[0] != nil {
+		d.markInter(b, w4, h4, h.lossless[t.seg])
+		if d.lvl != nil {
+			t.setLevel(&t.lvl[t.seg][b.ref[0]+1][b2i(!b.global())], w4, h4)
+		}
+	}
+}
+
+// global reports if the motion of a block is that of the whole picture.
+func (b *block) global() bool {
+	if b.join != joinNone {
+		return b.mode == pairGlobal && !b.skipMode
+	}
+	return b.mode == modeGlobal
+}
+
+// noteInter tells later blocks what they need to know about one that is
+// predicted from other pictures.
+func (t *tile) noteInter(b *block) {
+	d := t.d
+	dim := &blockDimensions[b.bs]
+	bw4, bh4 := int(dim[0]), int(dim[1])
+	w4, h4 := min(bw4, d.bw-t.bx), min(bh4, d.bh-t.by)
+	ax, ly := t.bx-t.x0, t.by&31
 	r := refBlock{mv: b.mv, ref: [2]int8{b.ref[0] + 1, b.ref[1] + 1}, bs: b.bs}
-	var global, isNew bool
-	if pair {
-		global = b.mode == pairGlobal
-		isNew = 1<<b.mode&0xbc != 0
+	isNew := b.mode == modeNew
+	if b.join != joinNone {
+		isNew = !b.skipMode && 1<<b.mode&0xbc != 0
 	} else {
 		r.ref[1] = -1 + int8(b2i(b.blend != blendNone))
-		global = b.mode == modeGlobal
-		isNew = b.mode == modeNew
 	}
 	r.flags = b.filter[0]<<refFilterShift | b.filter[1]<<(refFilterShift+2)
-	if global && !small {
+	if b.global() && min(bw4, bh4) > 1 {
 		r.flags |= refGlobal
 	}
 	if isNew {
 		r.flags |= refNew
 	}
 	t.setGrid(&r, w4, h4)
-	if d.lf[0] != nil {
-		d.markInter(b, w4, h4, h.lossless[t.seg])
-		if d.lvl != nil {
-			t.setLevel(&t.lvl[t.seg][b.ref[0]+1][b2i(!global)], w4, h4)
-		}
-	}
-
-	for i, e := range [2]*edgeState{n.a, n.l} {
-		o, size := n.x, bw4
+	for i, e := range [2]*edgeState{t.above, t.left} {
+		o, size := ax, bw4
 		if i == 1 {
-			o, size = n.y, bh4
+			o, size = ly, bh4
 		}
 		fill(e.join[o:o+size], b.join)
 		for k := range 2 {
@@ -486,16 +508,17 @@ func (t *tile) interBlock(b *block, w4, h4 int, n *around) {
 	t.markCopied(b)
 }
 
-// readMotion reads if vectors of neighbors play a part in the prediction.
-func (t *tile) readMotion(b *block, w4, h4 int, n *around) {
-	d, h, s := t.d, t.d.h, &t.sym
+// motionKinds tells which kinds of motion a block with one reference can have
+// besides the simple one: 0 for none, 1 for overlapped, 2 for warped as well.
+func (t *tile) motionKinds(b *block, n *around) (int, neighborhood) {
+	h, d := t.d.h, t.d
 	dim := &blockDimensions[b.bs]
 	bw4, bh4 := int(dim[0]), int(dim[1])
-	ref := b.ref[0]
 	if !h.switchMotion || b.blend != blendNone || min(bw4, bh4) < 2 ||
-		!h.intMV && b.mode == modeGlobal && h.global[ref].typ > warpMove {
-		return
+		!h.intMV && b.mode == modeGlobal && h.global[b.ref[0]].typ > warpMove {
+		return 0, neighborhood{}
 	}
+	w4, h4 := min(bw4, d.bw-t.bx), min(bh4, d.bh-t.by)
 	overlaps := func(e *edgeState, o, size int) bool {
 		for i := 1; i < size; i += 2 {
 			if e.intra[o+i] == 0 {
@@ -505,15 +528,24 @@ func (t *tile) readMotion(b *block, w4, h4 int, n *around) {
 		return false
 	}
 	if !(n.left && overlaps(n.l, n.y, h4)) && !(n.top && overlaps(n.a, n.x, w4)) {
-		return
+		return 0, neighborhood{}
 	}
-	near := t.findSameRef(bw4, bh4, w4, h4, b.edges, ref)
-	if h.intMV || !h.warped || near.empty() || d.scales[ref].on {
-		b.motion = uint8(s.bool(&t.cdf.mi.obmc[b.bs]))
-		return
+	near := t.findSameRef(bw4, bh4, w4, h4, b.edges, b.ref[0])
+	if h.intMV || !h.warped || near.empty() || d.scales[b.ref[0]].on {
+		return 1, near
 	}
-	b.motion = uint8(s.symbol3(&t.cdf.mi.motionMode[b.bs]))
-	if b.motion == motionWarped {
-		t.out.warps = append(t.out.warps, t.localWarp(bw4, bh4, &near, b.mv[0]))
+	return 2, near
+}
+
+// readMotion reads if vectors of neighbors play a part in the prediction.
+func (t *tile) readMotion(b *block, n *around) {
+	switch kinds, near := t.motionKinds(b, n); kinds {
+	case 1:
+		b.motion = uint8(t.sym.bool(&t.cdf.mi.obmc[b.bs]))
+	case 2:
+		if b.motion = uint8(t.sym.symbol3(&t.cdf.mi.motionMode[b.bs])); b.motion == motionWarped {
+			dim := &blockDimensions[b.bs]
+			t.out.warps = append(t.out.warps, t.localWarp(int(dim[0]), int(dim[1]), &near, b.mv[0]))
+		}
 	}
 }
