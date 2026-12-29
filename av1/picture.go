@@ -39,6 +39,7 @@ func (f format) planes() int {
 type picture struct {
 	w int // of the visible part; the height is in the header
 	format
+	s        *seqHeader
 	h        *frameHeader
 	refHints [7]int // positions of its references in the order of output
 
@@ -66,7 +67,7 @@ var (
 )
 
 func newPicture(s *seqHeader, h *frameHeader) *picture {
-	p := &picture{w: h.upW, format: s.format(), h: h, done: make(chan struct{}), parsed: make(chan struct{}), identity: s.mtrx == 0}
+	p := &picture{w: h.upW, format: s.format(), s: s, h: h, done: make(chan struct{}), parsed: make(chan struct{}), identity: s.mtrx == 0}
 	size := 64 << b2i(s.sb128)
 	aw, ah := (h.upW+size-1)&^(size-1), (h.h+size-1)&^(size-1)
 	for c := range p.planes() {

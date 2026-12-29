@@ -234,14 +234,17 @@ func (d *Decoder) tileGroup(data []byte, p vid.Packet) error {
 			if len(data) < h.tileSizeBytes {
 				return fail(errShort)
 			}
-			size = 0
+			less1 := uint64(0)
 			for k := range h.tileSizeBytes {
-				size |= int(data[k]) << (8 * k)
+				less1 |= uint64(data[k]) << (8 * k)
 			}
-			size++
 			data = data[h.tileSizeBytes:]
+			if less1 >= uint64(len(data)) {
+				return fail(errShort)
+			}
+			size = int(less1) + 1
 		}
-		if size == 0 || size > len(data) {
+		if size == 0 {
 			return fail(errShort)
 		}
 		d.tiles = append(d.tiles, data[:size])
@@ -251,9 +254,9 @@ func (d *Decoder) tileGroup(data []byte, p vid.Packet) error {
 		return nil
 	}
 	d.h = nil
-	area, size := h.upW*h.h, 0
+	area, size := int64(h.upW)*int64(h.h), int64(0)
 	for _, t := range d.tiles {
-		size += len(t)
+		size += int64(len(t))
 	}
 	if area > maxSamples {
 		return unsupported("more than 2^28 samples")

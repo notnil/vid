@@ -701,8 +701,8 @@ func (x *Reader) read(i int, s sample) (vid.Packet, error) {
 	}
 	// Do not trust the size: memory grows only as data arrives.
 	x.packet = x.packet[:0]
-	for left := int(s.size); left > 0; {
-		n := min(left, max(1<<16, cap(x.packet)-len(x.packet)))
+	for left := int64(s.size); left > 0; {
+		n := int(min(left, int64(max(1<<16, cap(x.packet)-len(x.packet)))))
 		have := len(x.packet)
 		if cap(x.packet) < have+n {
 			b := make([]byte, have, max(2*cap(x.packet), have+n))
@@ -718,7 +718,7 @@ func (x *Reader) read(i int, s sample) (vid.Packet, error) {
 			}
 			return vid.Packet{}, err
 		}
-		left -= n
+		left -= int64(n)
 	}
 	p := vid.Packet{
 		Stream: i, Data: x.packet, Key: s.key,

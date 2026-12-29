@@ -136,6 +136,9 @@ func (d *job) prepare() bool {
 			d.p.segs = last
 		}
 	}
+	// Blocks that copy from an intra frame look for vectors as well, but not
+	// among those of an earlier frame.
+	d.motion.project = nil
 	if !h.intra {
 		for i, r := range d.refs {
 			if h.refMVs {

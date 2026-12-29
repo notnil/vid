@@ -224,9 +224,9 @@ func (d *Decoder) frame(b []byte) (*picture, error) {
 	if h.size == 0 || h.start+h.size > len(b) {
 		return nil, broken("the frame is too short")
 	}
-	if area := h.w * h.h; area > 1<<28 {
+	if area := int64(h.w) * int64(h.h); area > 1<<28 {
 		return nil, unsupported("more than 2^28 samples")
-	} else if area > 1<<25 && len(b) < area>>16 {
+	} else if area > 1<<25 && int64(len(b)) < area>>16 {
 		// Even an empty block takes some space.
 		return nil, broken("the frame is too short for its size")
 	}

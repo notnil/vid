@@ -306,11 +306,11 @@ func copyBorder[T sample](dst []T, pl *plane[T], x, y, w, h int) {
 
 func (r *builder[T]) moveScaled(to target[T], pl *plane[T], from *picture, x, y, w, h, sx, sy int, s *scale, v mv, filter [2]uint8) {
 	at := func(v, scale int) int {
-		t := v*scale + (scale-0x4000)*8
+		t := int64(v)*int64(scale) + int64(scale-0x4000)*8
 		if t < 0 {
-			return -((-t + 128) >> 8) + 32
+			return int(-((-t + 128) >> 8)) + 32
 		}
-		return (t+128)>>8 + 32
+		return int((t+128)>>8) + 32
 	}
 	px := at(x<<4+int(v.x)<<(1-sx), s.x)
 	py := at(y<<4+int(v.y)<<(1-sy), s.y)

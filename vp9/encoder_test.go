@@ -310,3 +310,10 @@ func FuzzEncode(f *testing.F) {
 		check(t, o, frames, 0)
 	})
 }
+
+// TestTooLarge has a size whose area is zero in 32 bits.
+func TestTooLarge(t *testing.T) {
+	if _, err := NewEncoder(EncoderOptions{Width: 65536, Height: 65536}); err == nil {
+		t.Error("no error")
+	}
+}

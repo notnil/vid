@@ -216,11 +216,12 @@ func (j *job) compressed() bool {
 				if n < 4 {
 					return false
 				}
-				n = int(binary.BigEndian.Uint32(data))
+				size := binary.BigEndian.Uint32(data)
 				data = data[4:]
-				if n > len(data) {
+				if uint64(size) > uint64(len(data)) {
 					return false
 				}
+				n = int(size)
 			}
 			j.tiles[x].parts[y] = data[:n]
 			data = data[n:]
