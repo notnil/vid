@@ -82,3 +82,45 @@ func TestTight(t *testing.T) {
 		}
 	}
 }
+
+func TestAround(t *testing.T) {
+	const width, height = 12, 9
+	src := make([]uint8, 16*height)
+	for i := range src {
+		src[i] = uint8(i)
+	}
+	dst := make([]uint8, 20*20)
+	for x := -30; x < 30; x++ {
+		for y := -30; y < 30; y += 3 {
+			for _, w := range []int{5, 20} {
+				Around(dst, 20, src, 16, x, y, w, 20, width, height)
+				for j := range 20 {
+					for i := range w {
+						want := src[min(max(y+j, 0), height-1)*16+min(max(x+i, 0), width-1)]
+						if dst[20*j+i] != want {
+							t.Fatalf("at %d, %d: sample %d, %d is %d, not %d", x, y, i, j, dst[20*j+i], want)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestEven(t *testing.T) {
+	k := New()
+	for _, size := range [][2]int{{8, 8}, {8, 16}, {16, 16}, {32, 16}, {64, 64}} {
+		w, h := size[0], size[1]
+		a, b := make([]uint8, 80*h), make([]uint8, 80*h)
+		for i := range a {
+			a[i] = 3
+		}
+		if !k.Even(a, 80, b, 80, w, h, 1.1) {
+			t.Errorf("%dx%d: equal errors are not even", w, h)
+		}
+		a[80*(h/2)+w/2] = 200
+		if k.Even(a, 80, b, 80, w, h, 1.1) {
+			t.Errorf("%dx%d: an error in one quarter is even", w, h)
+		}
+	}
+}

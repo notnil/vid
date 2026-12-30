@@ -119,6 +119,7 @@ func turn8Vector(in, out *[8][8]int32, round int32, shift uint8, limit int32) {
 
 func addResidueVector[T sample](dst []T, st, w, h int, c *[8]lanes, maxv int32) {
 	r, top := splat32(8), splat(int16(maxv))
+	d := span(dst, 0, st, w, h)
 	switch w {
 	case 4:
 		v := &c[0]
@@ -127,7 +128,7 @@ func addResidueVector[T sample](dst []T, st, w, h int, c *[8]lanes, maxv int32) 
 			a := at(y).SaturateToInt16ConcatGrouped(at(y + 1))
 			b := at(y + 2).SaturateToInt16ConcatGrouped(at(y + 3))
 			o := y * st
-			store4x4(dst, o, st, clamp(load4x4(dst, o, st).AddSaturated(a.ConcatPermute128Scalars(0, 2, b)), top))
+			store4x4At[T](d, o, st, clamp(load4x4At[T](d, o, st).AddSaturated(a.ConcatPermute128Scalars(0, 2, b)), top))
 		}
 	case 8:
 		v := &c[0]
@@ -135,7 +136,7 @@ func addResidueVector[T sample](dst []T, st, w, h int, c *[8]lanes, maxv int32) 
 		for y := 0; y < h; y += 2 {
 			a := swapMiddle(at(y).SaturateToInt16ConcatGrouped(at(y + 1)))
 			o := y * st
-			store8x2(dst, o, o+st, clamp(load8x2(dst, o, o+st).AddSaturated(a), top))
+			store8x2At[T](d, o, o+st, clamp(load8x2At[T](d, o, o+st).AddSaturated(a), top))
 		}
 	default:
 		for x := 0; x < w; x += 16 {
@@ -143,10 +144,10 @@ func addResidueVector[T sample](dst []T, st, w, h int, c *[8]lanes, maxv int32) 
 			line := func(y int) i16 {
 				u := archsimd.LoadInt32x8Array(&a[y&63]).Add(r).ShiftAllRight(4)
 				v := archsimd.LoadInt32x8Array(&b[y&63]).Add(r).ShiftAllRight(4)
-				return clamp(load(dst, y*st+x).AddSaturated(swapMiddle(u.SaturateToInt16ConcatGrouped(v))), top)
+				return clamp(loadAt[T](d, y*st+x).AddSaturated(swapMiddle(u.SaturateToInt16ConcatGrouped(v))), top)
 			}
 			for y := 0; y < h; y += 2 {
-				store2(dst, y*st+x, (y+1)*st+x, line(y), line(y+1))
+				store2At[T](d, y*st+x, (y+1)*st+x, line(y), line(y+1))
 			}
 		}
 	}
@@ -155,19 +156,20 @@ func addResidueVector[T sample](dst []T, st, w, h int, c *[8]lanes, maxv int32) 
 
 func addFlatVector[T sample](dst []T, st, w, h int, v, maxv int32) {
 	add, top := splat(int16(min(max(v, -32768), 32767))), splat(int16(maxv))
+	d := span(dst, 0, st, w, h)
 	switch w {
 	case 4:
 		for o := 0; o < h*st; o += 4 * st {
-			store4x4(dst, o, st, clamp(load4x4(dst, o, st).AddSaturated(add), top))
+			store4x4At[T](d, o, st, clamp(load4x4At[T](d, o, st).AddSaturated(add), top))
 		}
 	case 8:
 		for o := 0; o < h*st; o += 2 * st {
-			store8x2(dst, o, o+st, clamp(load8x2(dst, o, o+st).AddSaturated(add), top))
+			store8x2At[T](d, o, o+st, clamp(load8x2At[T](d, o, o+st).AddSaturated(add), top))
 		}
 	default:
 		for x := 0; x < w; x += 16 {
 			for o := x; o < h*st; o += 2 * st {
-				store2(dst, o, o+st, clamp(load(dst, o).AddSaturated(add), top), clamp(load(dst, o+st).AddSaturated(add), top))
+				store2At[T](d, o, o+st, clamp(loadAt[T](d, o).AddSaturated(add), top), clamp(loadAt[T](d, o+st).AddSaturated(add), top))
 			}
 		}
 	}

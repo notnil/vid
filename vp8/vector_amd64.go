@@ -14,7 +14,21 @@ type (
 	i16 = archsimd.Int16x16
 )
 
-func bytesAt(p []uint8, o int) *[16]uint8 { return (*[16]uint8)(p[o:]) }
+func bytesAt(p []uint8, o int) *[16]uint8 {
+	_ = p[o+15]
+	return (*[16]uint8)(unsafe.Pointer(&p[o]))
+}
+
+// span checks that h lines of n samples from p[o] on are there, so that what
+// follows can do without a check for each line.
+func span(p []uint8, o, stride, n, h int) unsafe.Pointer {
+	_ = p[o+(h-1)*stride+n-1]
+	return unsafe.Pointer(&p[o])
+}
+
+func line16(p unsafe.Pointer, o int) *[16]uint8 { return (*[16]uint8)(unsafe.Add(p, o)) }
+
+func line8(p unsafe.Pointer, o int) *[8]uint8 { return (*[8]uint8)(unsafe.Add(p, o)) }
 
 // widen loads 16 bytes as 16-bit lanes.
 func widen(p *[16]uint8) i16 {
@@ -95,7 +109,8 @@ func inverseStrip(b []uint8, o, stride int, c *[stripLen]int16) {
 	r0, r1, r2, r3 = transpose4(r0, r1, r2, r3)
 	r0, r1, r2, r3 = dctPass(r0.Add(archsimd.BroadcastInt16x16(4)), r1, r2, r3)
 	r0, r1, r2, r3 = transpose4(r0, r1, r2, r3)
-	p0, p1, p2, p3 := bytesAt(b, o), bytesAt(b, o+stride), bytesAt(b, o+2*stride), bytesAt(b, o+3*stride)
+	p := span(b, o, stride, 16, 4)
+	p0, p1, p2, p3 := line16(p, 0), line16(p, stride), line16(p, 2*stride), line16(p, 3*stride)
 	r0 = clampU8(r0.ShiftAllRight(3).Add(widen(p0)))
 	r1 = clampU8(r1.ShiftAllRight(3).Add(widen(p1)))
 	r2 = clampU8(r2.ShiftAllRight(3).Add(widen(p2)))
@@ -170,22 +185,24 @@ func filterH(a, b []uint8, stride int, f filterParam, strong bool) {
 	var e edge
 	joined := unsafe.Pointer(&a[8]) == unsafe.Pointer(&b[0])
 	if joined {
-		e.p3, e.p2, e.p1, e.p0 = widen(bytesAt(a, 0)), widen(bytesAt(a, stride)), widen(bytesAt(a, 2*stride)), widen(bytesAt(a, 3*stride))
-		e.q0, e.q1, e.q2, e.q3 = widen(bytesAt(a, 4*stride)), widen(bytesAt(a, 5*stride)), widen(bytesAt(a, 6*stride)), widen(bytesAt(a, 7*stride))
+		p := span(a, 0, stride, 16, 8)
+		e.p3, e.p2, e.p1, e.p0 = widen(line16(p, 0)), widen(line16(p, stride)), widen(line16(p, 2*stride)), widen(line16(p, 3*stride))
+		e.q0, e.q1, e.q2, e.q3 = widen(line16(p, 4*stride)), widen(line16(p, 5*stride)), widen(line16(p, 6*stride)), widen(line16(p, 7*stride))
 		if e.apply(f, strong) {
-			store2(e.p1, e.p0, bytesAt(a, 2*stride), bytesAt(a, 3*stride))
-			store2(e.q0, e.q1, bytesAt(a, 4*stride), bytesAt(a, 5*stride))
+			store2(e.p1, e.p0, line16(p, 2*stride), line16(p, 3*stride))
+			store2(e.q0, e.q1, line16(p, 4*stride), line16(p, 5*stride))
 			if strong {
-				store2(e.p2, e.q2, bytesAt(a, stride), bytesAt(a, 6*stride))
+				store2(e.p2, e.q2, line16(p, stride), line16(p, 6*stride))
 			}
 		}
 		archsimd.ClearAVXUpperBits()
 		return
 	}
 	var t [8][16]uint8
+	p, q := span(a, 0, stride, 8, 8), span(b, 0, stride, 8, 8)
 	for i := range t {
-		*(*[8]uint8)(t[i][:]) = *(*[8]uint8)(a[i*stride:])
-		*(*[8]uint8)(t[i][8:]) = *(*[8]uint8)(b[i*stride:])
+		*(*[8]uint8)(t[i][:]) = *line8(p, i*stride)
+		*(*[8]uint8)(t[i][8:]) = *line8(q, i*stride)
 	}
 	e.p3, e.p2, e.p1, e.p0 = widen(&t[0]), widen(&t[1]), widen(&t[2]), widen(&t[3])
 	e.q0, e.q1, e.q2, e.q3 = widen(&t[4]), widen(&t[5]), widen(&t[6]), widen(&t[7])
@@ -198,8 +215,8 @@ func filterH(a, b []uint8, stride int, f filterParam, strong bool) {
 	archsimd.ClearAVXUpperBits()
 	if changed {
 		for i := 1; i < 7; i++ {
-			*(*[8]uint8)(a[i*stride:]) = *(*[8]uint8)(t[i][:])
-			*(*[8]uint8)(b[i*stride:]) = *(*[8]uint8)(t[i][8:])
+			*line8(p, i*stride) = *(*[8]uint8)(t[i][:])
+			*line8(q, i*stride) = *(*[8]uint8)(t[i][8:])
 		}
 	}
 }
@@ -212,11 +229,12 @@ func filterV(a, b []uint8, stride int, f filterParam, strong bool) {
 	// Gather the rows so that rows 0 to 7 of a and of b end up in the two
 	// halves of each register.
 	var rows [16]uint64
+	p, q := span(a, 0, stride, 8, 8), span(b, 0, stride, 8, 8)
 	for i := range 4 {
-		rows[4*i] = binary.LittleEndian.Uint64(a[2*i*stride:])
-		rows[4*i+1] = binary.LittleEndian.Uint64(a[(2*i+1)*stride:])
-		rows[4*i+2] = binary.LittleEndian.Uint64(b[2*i*stride:])
-		rows[4*i+3] = binary.LittleEndian.Uint64(b[(2*i+1)*stride:])
+		rows[4*i] = binary.LittleEndian.Uint64(line8(p, 2*i*stride)[:])
+		rows[4*i+1] = binary.LittleEndian.Uint64(line8(p, (2*i+1)*stride)[:])
+		rows[4*i+2] = binary.LittleEndian.Uint64(line8(q, 2*i*stride)[:])
+		rows[4*i+3] = binary.LittleEndian.Uint64(line8(q, (2*i+1)*stride)[:])
 	}
 	// Merge rows pairwise until each 64-bit group is a column.
 	load := func(i int) archsimd.Uint16x16 {
@@ -248,10 +266,10 @@ func filterV(a, b []uint8, stride int, f filterParam, strong bool) {
 	m1.InterleaveHiGrouped(m3).ReshapeToUint64s().StoreArray((*[4]uint64)(rows[12:]))
 	archsimd.ClearAVXUpperBits()
 	for i := range 4 {
-		binary.LittleEndian.PutUint64(a[2*i*stride:], rows[4*i])
-		binary.LittleEndian.PutUint64(a[(2*i+1)*stride:], rows[4*i+1])
-		binary.LittleEndian.PutUint64(b[2*i*stride:], rows[4*i+2])
-		binary.LittleEndian.PutUint64(b[(2*i+1)*stride:], rows[4*i+3])
+		binary.LittleEndian.PutUint64(line8(p, 2*i*stride)[:], rows[4*i])
+		binary.LittleEndian.PutUint64(line8(p, (2*i+1)*stride)[:], rows[4*i+1])
+		binary.LittleEndian.PutUint64(line8(q, 2*i*stride)[:], rows[4*i+2])
+		binary.LittleEndian.PutUint64(line8(q, (2*i+1)*stride)[:], rows[4*i+3])
 	}
 }
 
@@ -261,10 +279,11 @@ func innerV(p []uint8, o, stride int, f filterParam) {
 		innerVScalar(p, o, stride, f)
 		return
 	}
+	s := span(p, o, stride, 16, 16)
 	// Rows i and i+8 share a register. After three rounds of merging, each has
 	// two columns.
 	load := func(i int) archsimd.Uint64x4 {
-		return archsimd.Uint8x32{}.SetLo(archsimd.LoadUint8x16Array(bytesAt(p, o+i*stride))).SetHi(archsimd.LoadUint8x16Array(bytesAt(p, o+(i+8)*stride))).ReshapeToUint64s()
+		return archsimd.Uint8x32{}.SetLo(archsimd.LoadUint8x16Array(line16(s, i*stride))).SetHi(archsimd.LoadUint8x16Array(line16(s, (i+8)*stride))).ReshapeToUint64s()
 	}
 	alternate := mask(&pairs)
 	mix := func(v archsimd.Uint64x4) archsimd.Uint16x16 {
@@ -348,10 +367,10 @@ func innerV(p []uint8, o, stride int, f filterParam) {
 	archsimd.ClearAVXUpperBits()
 	for i := range &rows {
 		r := &rows[i]
-		x, y := p[o+i*stride:], p[o+(i+8)*stride:]
-		binary.LittleEndian.PutUint64(x, r[0])
+		x, y := line16(s, i*stride), line16(s, (i+8)*stride)
+		binary.LittleEndian.PutUint64(x[:], r[0])
 		binary.LittleEndian.PutUint64(x[8:], r[1])
-		binary.LittleEndian.PutUint64(y, r[2])
+		binary.LittleEndian.PutUint64(y[:], r[2])
 		binary.LittleEndian.PutUint64(y[8:], r[3])
 	}
 }
@@ -385,28 +404,30 @@ func filterAcross(dst []uint8, ds int, src []uint8, o, stride, h int, t *taps) {
 	order := archsimd.LoadUint32x8Array(&halves)
 	left, right, outer := mask(&pairLeft), mask(&pairRight), mask(&pairOuter)
 	c0, c1, c2 := pairOf(t[0], t[5]), pairOf(t[1], t[3]), pairOf(t[2], t[4])
-	o -= 2
+	n := (h + 1) &^ 1
+	p, out := span(src, o-2, stride, 32, n), span(dst, 0, ds, 16, n)
+	o = 0
 	if t[0] == 0 && t[5] == 0 {
 		row := func(o int) i16 {
-			v := archsimd.LoadUint8x32Array((*[32]uint8)(src[o:])).ReshapeToUint32s().Permute(order).ReshapeToUint8s()
+			v := archsimd.LoadUint8x32Array((*[32]uint8)(unsafe.Add(p, o))).ReshapeToUint32s().Permute(order).ReshapeToUint8s()
 			a := v.PermuteOrZeroGrouped(left).DotProductPairsSaturated(c1)
 			b := v.PermuteOrZeroGrouped(right).DotProductPairsSaturated(c2)
 			return clampU8(a.AddSaturated(b).AddSaturated(round).ShiftAllRight(7))
 		}
 		for y := 0; y < h; y += 2 {
-			store2(row(o), row(o+stride), bytesAt(dst, y*ds), bytesAt(dst, (y+1)*ds))
+			store2(row(o), row(o+stride), line16(out, y*ds), line16(out, (y+1)*ds))
 			o += 2 * stride
 		}
 	} else {
 		row := func(o int) i16 {
-			v := archsimd.LoadUint8x32Array((*[32]uint8)(src[o:])).ReshapeToUint32s().Permute(order).ReshapeToUint8s()
+			v := archsimd.LoadUint8x32Array((*[32]uint8)(unsafe.Add(p, o))).ReshapeToUint32s().Permute(order).ReshapeToUint8s()
 			a := v.PermuteOrZeroGrouped(left).DotProductPairsSaturated(c1)
 			b := v.PermuteOrZeroGrouped(right).DotProductPairsSaturated(c2)
 			c := v.PermuteOrZeroGrouped(outer).DotProductPairsSaturated(c0)
 			return clampU8(a.AddSaturated(b).AddSaturated(c).AddSaturated(round).ShiftAllRight(7))
 		}
 		for y := 0; y < h; y += 2 {
-			store2(row(o), row(o+stride), bytesAt(dst, y*ds), bytesAt(dst, (y+1)*ds))
+			store2(row(o), row(o+stride), line16(out, y*ds), line16(out, (y+1)*ds))
 			o += 2 * stride
 		}
 	}
@@ -422,7 +443,9 @@ func filterDown(dst []uint8, ds int, src []uint8, o, stride, h int, t *taps) {
 	}
 	round := archsimd.BroadcastInt16x16(64)
 	c0, c1, c2 := pairOf(t[0], t[5]), pairOf(t[1], t[3]), pairOf(t[2], t[4])
-	line := func(k int) i16 { return widen(bytesAt(src, o+k*stride)) }
+	p, out := span(src, o-2*stride, stride, 16, h+5), span(dst, 0, ds, 16, h)
+	o = 2 * stride
+	line := func(k int) i16 { return widen(line16(p, o+k*stride)) }
 	if t[0] == 0 && t[5] == 0 {
 		r0, r1, r2 := line(-1), line(0), line(1)
 		o += 2 * stride
@@ -433,7 +456,7 @@ func filterDown(dst []uint8, ds int, src []uint8, o, stride, h int, t *taps) {
 			a := p02.DotProductPairsSaturated(c1).AddSaturated(p13.DotProductPairsSaturated(c2))
 			b := p13.DotProductPairsSaturated(c1).AddSaturated(p24.DotProductPairsSaturated(c2))
 			store2(clampU8(a.AddSaturated(round).ShiftAllRight(7)), clampU8(b.AddSaturated(round).ShiftAllRight(7)),
-				bytesAt(dst, y*ds), bytesAt(dst, (y+1)*ds))
+				line16(out, y*ds), line16(out, (y+1)*ds))
 			r0, r1, r2 = r2, r3, r4
 		}
 	} else {
@@ -449,12 +472,31 @@ func filterDown(dst []uint8, ds int, src []uint8, o, stride, h int, t *taps) {
 			b := p24.DotProductPairsSaturated(c1).AddSaturated(p35.DotProductPairsSaturated(c2)).
 				AddSaturated(weave(r1, r6).DotProductPairsSaturated(c0))
 			store2(clampU8(a.AddSaturated(round).ShiftAllRight(7)), clampU8(b.AddSaturated(round).ShiftAllRight(7)),
-				bytesAt(dst, y*ds), bytesAt(dst, (y+1)*ds))
+				line16(out, y*ds), line16(out, (y+1)*ds))
 			r0, r1, r2, r3, r4 = r2, r3, r4, r5, r6
 			p13, p24 = p35, p46
 		}
 	}
 	archsimd.ClearAVXUpperBits()
+}
+
+// copyBlock copies h rows of 16, 8, or 4 samples.
+func copyBlock(dst []uint8, ds int, src []uint8, ss, w, h int) {
+	p, q := span(src, 0, ss, w, h), span(dst, 0, ds, w, h)
+	switch w {
+	case 16:
+		for y := range h {
+			*line16(q, y*ds) = *line16(p, y*ss)
+		}
+	case 8:
+		for y := range h {
+			*line8(q, y*ds) = *line8(p, y*ss)
+		}
+	default:
+		for y := range h {
+			*(*[4]uint8)(unsafe.Add(q, y*ds)) = *(*[4]uint8)(unsafe.Add(p, y*ss))
+		}
+	}
 }
 
 // rotate returns (a*p + b*q + round) >> shift.

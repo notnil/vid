@@ -43,3 +43,10 @@ func forwardStrip(src []uint8, ss int, pred []uint8, ps int, out *[stripLen]int1
 func rankModes(src []uint8, preds *[nPred + 2][16]uint8, out *[nPred + 2]int32) {
 	rankModesScalar(src, preds, out)
 }
+
+// copyBlock copies h rows of w samples.
+func copyBlock(dst []uint8, ds int, src []uint8, ss, w, h int) {
+	for y := range h {
+		copy(dst[y*ds:][:w], src[y*ss:])
+	}
+}

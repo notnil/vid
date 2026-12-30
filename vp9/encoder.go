@@ -70,15 +70,15 @@ const (
 )
 
 var efforts = [10]tuning{
-	1: {ahead: 17, span: 4, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 1, smallest: 1, settle: 1, usual: 0.9},
-	2: {ahead: 17, span: 6, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 2, settle: 1, usual: 0.7},
-	3: {ahead: 25, span: 8, half: 2, quarter: 1, keep: 1, modes: 1, sizes: 2, rect: 0.95, settle: 1, usual: 0.5},
-	4: {ahead: 30, span: 8, half: 2, quarter: 2, keep: 2, modes: 2, sizes: 2, rect: 0.95, settle: 0.5, usual: 0.4, small: true},
-	5: {ahead: 40, span: 8, half: 2, quarter: 2, keep: 2, modes: 2, sizes: 3, rect: 1, settle: 0.25, usual: 0.2, filters: true, small: true},
-	6: {ahead: 40, span: 12, half: 2, quarter: 2, eighth: 1, keep: 2, modes: 3, sizes: 3, rect: 1.05, settle: 0.25, filters: true, small: true},
-	7: {ahead: 50, span: 16, half: 2, quarter: 2, eighth: 2, keep: 3, modes: 4, sizes: 3, rect: 2, filters: true, small: true},
-	8: {ahead: 60, span: 16, half: 3, quarter: 3, eighth: 2, keep: 5, modes: 6, sizes: 4, rect: 9, filters: true, small: true},
-	9: {ahead: 60, span: 24, half: 4, quarter: 4, eighth: 3, keep: 8, modes: 10, sizes: 4, rect: 9, filters: true, small: true},
+	1: {ahead: 17, span: 4, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 1, smallest: 1, settle: 1, usual: 0.9, rivals: 1.1, narrow: 2},
+	2: {ahead: 17, span: 6, half: 1, quarter: 1, keep: 1, modes: 1, sizes: 2, settle: 1, usual: 0.7, rivals: 1.1, narrow: 2},
+	3: {ahead: 25, span: 8, half: 2, quarter: 1, keep: 1, modes: 1, sizes: 2, rect: 0.95, settle: 1, usual: 0.5, rivals: 1.1, narrow: 2},
+	4: {ahead: 30, span: 8, half: 2, quarter: 2, keep: 2, modes: 2, sizes: 2, rect: 0.95, settle: 0.5, usual: 0.4, small: true, rivals: 1.1, narrow: 2},
+	5: {ahead: 40, span: 8, half: 2, quarter: 2, keep: 2, modes: 2, sizes: 3, rect: 1, settle: 0.25, usual: 0.2, filters: true, small: true, rivals: 1.1, even: 1.4, narrow: 2},
+	6: {ahead: 40, span: 12, half: 2, quarter: 2, eighth: 1, keep: 2, modes: 3, sizes: 3, rect: 1.05, settle: 0.25, filters: true, small: true, rivals: 1.15, even: 1.2, narrow: 2},
+	7: {ahead: 50, span: 16, half: 2, quarter: 2, eighth: 2, keep: 3, modes: 4, sizes: 3, rect: 2, filters: true, small: true, rivals: 1.15, narrow: 9},
+	8: {ahead: 60, span: 16, half: 3, quarter: 3, eighth: 2, keep: 5, modes: 6, sizes: 4, rect: 9, filters: true, small: true, rivals: 1.15, narrow: 9},
+	9: {ahead: 60, span: 24, half: 4, quarter: 4, eighth: 3, keep: 8, modes: 10, sizes: 4, rect: 9, filters: true, small: true, rivals: 1.15, narrow: 9},
 }
 
 // Encoder is a VP9 encoder for 8 bits and 4:2:0 subsampling. It implements

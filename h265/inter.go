@@ -1,5 +1,7 @@
 package h265
 
+import "github.com/notnil/vid/internal/pel"
+
 // inter predicts a block from other pictures.
 func (r *recon[T]) inter(w *worker, x, y, pw, ph int, m *motion) {
 	var dst [3][]T
@@ -98,17 +100,7 @@ func (r *recon[T]) locate(w *worker, src []T, x, y, bw, bh, c int, v mv) (from [
 	if x0 >= 0 && y0 >= 0 && x0+bw <= width && y0+bh <= height {
 		return src, y*ss + x, ss, fx, fy
 	}
-	for j := range bh {
-		line := src[min(max(y0+j, 0), height-1)*ss:][:width]
-		row := r.edge[j*edgeStride:][:bw]
-		if x0 >= 0 && x0+bw <= width {
-			copy(row, line[x0:])
-			continue
-		}
-		for i := range row {
-			row[i] = line[min(max(x0+i, 0), width-1)]
-		}
-	}
+	pel.Around(r.edge[:], edgeStride, src, ss, x0, y0, bw, bh, width, height)
 	return r.edge[:], before*edgeStride + before, edgeStride, fx, fy
 }
 

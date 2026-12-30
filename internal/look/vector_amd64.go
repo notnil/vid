@@ -5,6 +5,7 @@ package look
 import (
 	"encoding/binary"
 	"simd/archsimd"
+	"unsafe"
 )
 
 type (
@@ -24,7 +25,14 @@ func vectorize(k *Kernels) {
 	k.Variance = varianceVector
 }
 
-func bytesAt(p []uint8, o int) *[16]uint8 { return (*[16]uint8)(p[o:]) }
+// eightRows checks that eight rows of 16 bytes are there, so that what follows
+// can do without a check for each.
+func eightRows(p []uint8, stride int) unsafe.Pointer {
+	_ = p[7*stride+15]
+	return unsafe.Pointer(&p[0])
+}
+
+func bytesAt(p unsafe.Pointer, o int) *[16]uint8 { return (*[16]uint8)(unsafe.Add(p, o)) }
 
 func widen(p *[16]uint8) i16 { return archsimd.LoadUint8x16Array(p).ExtendToUint16().BitsToInt16() }
 
@@ -67,9 +75,10 @@ func satdRows(a, b, c, d i16) i16 {
 
 func sadVector(src *Rows, ref []uint8, stride int) (l, r int32) {
 	var t [4]uint64
+	p := eightRows(ref, stride)
 	d := func(y int) archsimd.Uint64x4 {
 		s := archsimd.LoadUint8x32Array((*[32]uint8)(src[16*y:]))
-		return s.SumOf8AbsDiff(twoRows(bytesAt(ref, y*stride), bytesAt(ref, (y+1)*stride)))
+		return s.SumOf8AbsDiff(twoRows(bytesAt(p, y*stride), bytesAt(p, (y+1)*stride)))
 	}
 	d(0).Add(d(2)).Add(d(4)).Add(d(6)).StoreArray(&t)
 	archsimd.ClearAVXUpperBits()
@@ -77,7 +86,8 @@ func sadVector(src *Rows, ref []uint8, stride int) (l, r int32) {
 }
 
 func satdVector(src *Rows, ref []uint8, stride int) (l, r int32) {
-	d := func(y int) i16 { return widen(bytesAt(src[:], 16*y)).Sub(widen(bytesAt(ref, y*stride))) }
+	p, q := unsafe.Pointer(src), eightRows(ref, stride)
+	d := func(y int) i16 { return widen(bytesAt(p, 16*y)).Sub(widen(bytesAt(q, y*stride))) }
 	s := satdRows(d(0), d(1), d(2), d(3)).Add(satdRows(d(4), d(5), d(6), d(7))).DotProductPairs(splat(1))
 	var t [8]int32
 	s.StoreArray(&t)
@@ -86,8 +96,9 @@ func satdVector(src *Rows, ref []uint8, stride int) (l, r int32) {
 }
 
 func averageVector(dst *Rows, a []uint8, as int, b []uint8, bs int) {
+	p, q := eightRows(a, as), eightRows(b, bs)
 	for y := 0; y < 8; y += 2 {
-		twoRows(bytesAt(a, y*as), bytesAt(a, (y+1)*as)).Average(twoRows(bytesAt(b, y*bs), bytesAt(b, (y+1)*bs))).
+		twoRows(bytesAt(p, y*as), bytesAt(p, (y+1)*as)).Average(twoRows(bytesAt(q, y*bs), bytesAt(q, (y+1)*bs))).
 			StoreArray((*[32]uint8)(dst[16*y:]))
 	}
 	archsimd.ClearAVXUpperBits()
@@ -109,8 +120,9 @@ func shrinkVector(dst, a, b []uint8) {
 
 func varianceVector(p []uint8, stride int) (sum, square [2]uint32) {
 	s, q := i16{}, i32{}
+	rows := eightRows(p, stride)
 	for y := range 8 {
-		v := widen(bytesAt(p, y*stride))
+		v := widen(bytesAt(rows, y*stride))
 		s, q = s.Add(v), q.Add(v.DotProductPairs(v))
 	}
 	var t [2][8]int32

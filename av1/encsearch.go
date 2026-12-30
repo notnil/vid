@@ -32,6 +32,8 @@ type tuning struct {
 	rivals                float32 // the same for the guessed cost of predictions
 	pairs                 float32 // and for that of the pictures in a pair
 	few                   int     // do not divide transforms with so few levels
+	even                  float32 // nor if no quarter has more than this many times its share of the errors
+	narrow                int     // do not code blocks of this level and above whole where the neighbors are much smaller
 }
 
 // block64 has rows of 64 samples and room for vector code to read or write on.
@@ -181,7 +183,9 @@ func (x *encWorker) region(bl int, edges uint8, limit float32) float32 {
 	mark := len(x.levels)
 	done := false // it is in the picture
 	level := bl8x8 - bl
-	if fitsH && fitsV {
+	// Between neighbors that are far smaller a large block rarely wins.
+	narrow := fitsH && fitsV && !d.h.intra && level >= x.tune.narrow && ctx == 3 && (bl == bl64x64 || t.partContext(bl+1) == 3)
+	if fitsH && fitsV && !narrow {
 		c := price(partitionNone)
 		if c += x.unit(&n.best[0], part{0, 0, blockSizes[bl][partitionNone][0], edges}, best-c); c < best {
 			best, shape = c, partitionNone
@@ -242,7 +246,7 @@ func (x *encWorker) region(bl int, edges uint8, limit float32) float32 {
 			x.levels = x.levels[:mark]
 		}
 	}
-	if !settled && (level > 0 || x.tune.small || shape < 0) && (x.tune.rect > 0 || shape < 0) {
+	if !narrow && !settled && (level > 0 || x.tune.small || shape < 0) && (x.tune.rect > 0 || shape < 0) {
 		for _, bp := range [2]int{partitionH, partitionV} {
 			if bp == partitionH && !fitsH || bp == partitionV && !fitsV || shape == partitionNone && n.best[0].skip {
 				continue
@@ -952,7 +956,13 @@ func (x *encWorker) codeTree(k *choice, w *treeWork, tx, depth, u, v, xo, yo int
 	fill(w.txw[u:u+tw], int8(td.lw))
 	fill(w.txh[v:v+th], int8(td.lh))
 	ly := t.by & 31
-	if split != nil && n > x.tune.few && depth < x.tune.splits {
+	divide := split != nil && n > x.tune.few && depth < x.tune.splits
+	if divide && x.tune.even > 0 {
+		src, ss := x.source(0, 4*x.bx+4*u, 4*x.by+4*v)
+		pred, ps := x.sample(0, x.bx+u, x.by+v)
+		divide = !x.k.Even(src, ss, pred, ps, 4*tw, 4*th, x.tune.even)
+	}
+	if divide {
 		after := *w
 		*w = before
 		from := len(x.levels)

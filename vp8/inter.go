@@ -57,21 +57,7 @@ func (w *worker) predict(dst []uint8, ds int, r *plane, x, y, bw, bh, vx, vy int
 		src, o, stride = w.edge[:], 2*es+2, es
 	}
 	if vx|vy == 0 {
-		src = src[o:]
-		switch bw {
-		case 16:
-			for j := range bh {
-				*(*[16]uint8)(dst[j*ds:]) = *(*[16]uint8)(src[j*stride:])
-			}
-		case 8:
-			for j := range bh {
-				*(*[8]uint8)(dst[j*ds:]) = *(*[8]uint8)(src[j*stride:])
-			}
-		default:
-			for j := range bh {
-				*(*[4]uint8)(dst[j*ds:]) = *(*[4]uint8)(src[j*stride:])
-			}
-		}
+		copyBlock(dst, ds, src[o:], stride, bw, bh)
 		return
 	}
 	out, os := dst, ds
@@ -87,15 +73,8 @@ func (w *worker) predict(dst []uint8, ds int, r *plane, x, y, bw, bh, vx, vy int
 		filterAcross(w.rows[:], 16, src, o-2*stride, stride, bh+5, &w.filters[vx])
 		filterDown(out, os, w.rows[:], 32, 16, bh, &w.filters[vy])
 	}
-	switch bw {
-	case 8:
-		for j := range bh {
-			*(*[8]uint8)(dst[j*ds:]) = *(*[8]uint8)(w.block[16*j:])
-		}
-	case 4:
-		for j := range bh {
-			*(*[4]uint8)(dst[j*ds:]) = *(*[4]uint8)(w.block[16*j:])
-		}
+	if bw < 16 {
+		copyBlock(dst, ds, w.block[:], 16, bw, bh)
 	}
 }
 

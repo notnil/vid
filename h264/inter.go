@@ -1,5 +1,7 @@
 package h264
 
+import "github.com/notnil/vid/internal/pel"
+
 // inter predicts the macroblock from other pictures.
 func (c *recon[T]) inter(w *worker) {
 	switch w.shape {
@@ -194,16 +196,6 @@ func (c *recon[T]) block(src []T, stride, x, y, w, h, width, height int) ([]T, i
 		return src[y*stride+x:], stride
 	}
 	const wide = 48
-	for j := range h {
-		line := src[min(max(y+j, 0), height-1)*stride:][:width]
-		row := c.edge[j*wide:][:w]
-		if x >= 0 && x+w <= width {
-			copy(row, line[x:])
-			continue
-		}
-		for i := range row {
-			row[i] = line[min(max(x+i, 0), width-1)]
-		}
-	}
+	pel.Around(c.edge[:], wide, src, stride, x, y, w, h, width, height)
 	return c.edge[:], wide
 }
