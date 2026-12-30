@@ -127,7 +127,7 @@ const noPath = math.MinInt
 
 // NewEncoder returns an encoder.
 func NewEncoder(o EncoderOptions) (*Encoder, error) {
-	if o.Width <= 0 || o.Height <= 0 || o.Width > 65536 || o.Height > 65536 || o.Width*o.Height > 1<<28 {
+	if o.Width <= 0 || o.Height <= 0 || o.Width > 65536 || o.Height > 65536 || o.Width > 1<<28/o.Height {
 		return nil, fmt.Errorf("av1: cannot encode pictures of %dx%d", o.Width, o.Height)
 	}
 	if o.RateNum <= 0 || o.RateDen <= 0 {

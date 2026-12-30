@@ -165,7 +165,7 @@ func parseSPS(b []byte) (int, *sps, error) {
 	if s.crop.Min.X >= s.crop.Max.X || s.crop.Min.Y >= s.crop.Max.Y {
 		return 0, nil, broken("picture size")
 	}
-	if s.w*s.h > 1<<28 {
+	if int64(s.w)*int64(s.h) > 1<<28 {
 		return 0, nil, unsupported("pictures of more than 268 million samples")
 	}
 	s.depth[0], s.depth[1] = 8+r.upTo(8), 8+r.upTo(8)

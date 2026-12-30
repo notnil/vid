@@ -94,8 +94,8 @@ func grainScale(points [][2]int, depth int) []uint8 {
 // withGrain returns a copy of a picture with film grain on it. It takes over
 // the reference to the picture.
 func (d *Decoder) withGrain(p *picture, g *filmGrain) *picture {
-	q := newPicture(d.seq, p.h)
-	q.format, q.identity = p.format, p.identity
+	// The sequence header may have changed since then.
+	q := newPicture(p.s, p.h)
 	d.do(func() {
 		<-p.done
 		if p.depth > 8 {

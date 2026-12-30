@@ -55,7 +55,8 @@ func (r *builder[T]) build(d *job) {
 	for p := range d.planes() {
 		r.lines[p] = resize(r.lines[p], r.pl[p].stride+1)
 	}
-	if d.p.damaged.Load() {
+	damaged := d.p.damaged.Load()
+	if damaged {
 		wipe(r.pl, r.depth)
 	}
 	cursors := make([]cursor, d.h.tileCols)
@@ -81,6 +82,9 @@ func (r *builder[T]) build(d *job) {
 					}
 				}
 			}
+			if damaged {
+				r.clearGaps(tiles, y)
+			}
 			row++
 			for p := range d.planes() {
 				pl := &r.pl[p]
@@ -91,6 +95,46 @@ func (r *builder[T]) build(d *job) {
 		}
 	}
 	r.d, r.pl, r.out = nil, [3]plane[T]{}, [3]plane[T]{}
+}
+
+// clearGaps makes what is missing in the row of superblocks at line y gray, and
+// keeps the filters away from it. Predictions write a few samples past their
+// blocks, where the next block would replace them, and the notes for the
+// filters are those of an earlier frame.
+func (r *builder[T]) clearGaps(tiles []*tile, y int) {
+	d := r.d
+	h := min(d.sbStep, d.bh-y)
+	there := make([]bool, d.bw*h)
+	for _, t := range tiles {
+		at := (y - t.y0) / d.sbStep
+		if at+1 >= len(t.out.rows) {
+			continue
+		}
+		for _, b := range t.out.blocks[t.out.rows[at]:t.out.rows[at+1]] {
+			dim := &blockDimensions[b.bs]
+			w4 := min(int(dim[0]), d.bw-int(b.bx))
+			for i := int(b.by) - y; i < min(int(b.by)-y+int(dim[1]), h); i++ {
+				fill(there[i*d.bw+int(b.bx):][:w4], true)
+			}
+		}
+	}
+	for i, ok := range there {
+		if ok {
+			continue
+		}
+		x4, y4 := i%d.bw, y+i/d.bw
+		for p := range d.planes() {
+			sx, sy := subOf(p, d.sx), subOf(p, d.sy)
+			dst, st := r.at(p, x4>>sx, y4>>sy)
+			flat(dst, st, 4, 4, T(1)<<(r.depth-1))
+			if m := d.lf[min(p, 1)]; m != nil {
+				m[y4>>sy*(d.bw>>sx)+x4>>sx] = 0
+			}
+		}
+		if d.lvl != nil {
+			d.lvl[y4*d.bw+x4] = [4]uint8{}
+		}
+	}
 }
 
 // block rebuilds a block that is predicted from its surroundings.

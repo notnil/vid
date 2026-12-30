@@ -83,6 +83,9 @@ func (b *builder[T]) predictInter(k *block) {
 		r, s := j.refs[ref-refLast], &j.scales[ref-refLast]
 		if r == nil || !s.valid {
 			p.damaged.Store(true)
+			if i == 0 {
+				b.gray(k)
+			}
 			continue
 		}
 		if s.on {
@@ -121,6 +124,20 @@ func (b *builder[T]) predictInter(k *block) {
 					b.predict(dst[(py+4*y)*stride+px+4*x:], stride, &src, px+4*x, py+4*y, 4, 4, int(v.x)<<(1-ssx), int(v.y)<<(1-ssy), taps, i > 0)
 				}
 			}
+		}
+	}
+}
+
+// gray fills a block that has nothing to be predicted from. The memory may
+// have parts of an earlier picture in it.
+func (b *builder[T]) gray(k *block) {
+	p := b.j.p
+	for c := range 3 {
+		ssx, ssy := p.shiftX(c), p.shiftY(c)
+		w, h := b.j.visible(k, ssx, ssy)
+		at := int(k.y)*8>>ssy*p.stride[c] + int(k.x)*8>>ssx
+		for y := range 4 * h {
+			fill(b.pix[c][at+y*p.stride[c]:][:4*w], T(1)<<(b.j.h.depth-1))
 		}
 	}
 }
@@ -252,8 +269,8 @@ func (b *builder[T]) scaledBlock(k *block, c, i int, r *reference[T], s *scale, 
 	j := b.j
 	p := j.p
 	ssx, ssy := p.shiftX(c), p.shiftY(c)
-	sx := func(v int) int { return v * s.x >> 14 }
-	sy := func(v int) int { return v * s.y >> 14 }
+	sx := func(v int) int { return int(int64(v) * int64(s.x) >> 14) }
+	sy := func(v int) int { return int(int64(v) * int64(s.y) >> 14) }
 	// Vectors end at a distance from the edges of the picture.
 	clamp := func(v int16, ss, at, units, all, size int) int {
 		low, high := -64*at<<(1-ss), 64*(all-units-at)*(1<<(1-ss))
