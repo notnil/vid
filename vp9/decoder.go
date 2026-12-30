@@ -3,9 +3,8 @@
 package vp9
 
 import (
-	"runtime"
-
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/internal/par"
 )
 
 func init() {
@@ -16,8 +15,9 @@ func init() {
 // defaults.
 type DecoderOptions struct {
 	// Workers is how many frames are decoded at the same time, at the cost of
-	// memory for each. Zero stands for the number of processors. The output is
-	// the same for all values.
+	// memory for each. Zero stands for half as many more than there are
+	// processors, since some wait for others. The output is the same for all
+	// values.
 	Workers int
 }
 
@@ -47,7 +47,7 @@ type shown struct {
 
 // NewDecoder returns a decoder.
 func NewDecoder(o *DecoderOptions) *Decoder {
-	d := &Decoder{limit: runtime.GOMAXPROCS(0)}
+	d := &Decoder{limit: par.Ahead()}
 	if o != nil && o.Workers > 0 {
 		d.limit = o.Workers
 	}

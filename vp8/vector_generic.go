@@ -50,3 +50,9 @@ func copyBlock(dst []uint8, ds int, src []uint8, ss, w, h int) {
 		copy(dst[y*ds:][:w], src[y*ss:])
 	}
 }
+
+const hasAVX2 = false
+
+func narrowAcross(dst []uint8, ds int, src []uint8, o, stride, w, h int, t *taps) {}
+
+func narrowDown(dst []uint8, ds int, src []uint8, o, stride, w, h int, t *taps) {}

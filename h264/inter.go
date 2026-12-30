@@ -160,8 +160,8 @@ func (c *recon[T]) fetch(w *worker, l, r, x, y, bw, bh int, v mv, dst *[3][]T, s
 			break
 		}
 		base := src[p][start*pic.stride[p]:]
-		from, ss := c.block(base, s, px+int(v.x)>>2-2, py+int(v.y)>>2-2, 4*bw+5, 4*bh+5, width, height)
-		c.luma(dst[p], stride[p], from, ss, 4*bw, 4*bh, fx, fy, c.top[min(p, 1)])
+		from, o, ss := c.block(base, s, px+int(v.x)>>2, py+int(v.y)>>2, 4*bw, 4*bh, min(fx, 1)*5, min(fy, 1)*5, width, height)
+		c.luma(dst[p], stride[p], from, o, ss, 4*bw, 4*bh, fx, fy, c.top[min(p, 1)])
 	}
 	if c.cw != 8 {
 		return
@@ -184,18 +184,24 @@ func (c *recon[T]) fetch(w *worker, l, r, x, y, bw, bh int, v mv, dst *[3][]T, s
 	fx = int(v.x) & 7
 	for p := 1; p < 3; p++ {
 		base := src[p][start*pic.stride[p]:]
-		from, ss := c.block(base, s, px/2+int(v.x)>>3, cy, 2*bw+1, n+1, width/2, height)
-		c.chroma(dst[p], stride[p], from, ss, 2*bw, n, fx, fc)
+		from, o, ss := c.block(base, s, px/2+int(v.x)>>3, cy, 2*bw, n, min(fx, 1), min(fc, 1), width/2, height)
+		c.chroma(dst[p], stride[p], from[o:], ss, 2*bw, n, fx, fc)
 	}
 }
 
-// block returns w x h samples at x, y of a plane. Where they reach over the
-// edge the nearest sample inside is repeated.
-func (c *recon[T]) block(src []T, stride, x, y, w, h, width, height int) ([]T, int) {
-	if x >= 0 && y >= 0 && x+w <= width && y+h <= height {
-		return src[y*stride+x:], stride
+// block finds w x h samples at x, y of a plane, with moreX and moreY around them
+// in all: five where a luma filter is in use, two of which are before the
+// block, one after the block for chroma, or none. Where they reach over the
+// edge the nearest sample inside is repeated. The block is at from[o].
+func (c *recon[T]) block(src []T, stride, x, y, w, h, moreX, moreY, width, height int) (from []T, o, ss int) {
+	left, up := moreX>>1, moreY>>1
+	x0, y0 := x-left, y-up
+	w += moreX
+	h += moreY
+	if x0 >= 0 && y0 >= 0 && x0+w <= width && y0+h <= height {
+		return src, y*stride + x, stride
 	}
 	const wide = 48
-	pel.Around(c.edge[:], wide, src, stride, x, y, w, h, width, height)
-	return c.edge[:], wide
+	pel.Around(c.edge[:], wide, src, stride, x0, y0, w, h, width, height)
+	return c.edge[:], up*wide + left, wide
 }

@@ -12,14 +12,19 @@ const cdefOrigin = 2*cdefStride + 2
 
 // Offsets of the two taps in each direction, starting two before zero so that
 // neighbours of any direction can be read without wrapping.
-var cdefOffsets [12][2]int
+var (
+	cdefOffsets [12][2]int
+	cdefSteps   [12][2][2]int8 // the same as lines and samples
+)
 
 func init() {
 	for i, d := range cdefDirections {
 		for k, v := range d {
 			// The table counts rows of twelve samples.
 			y := (int(v)+2*12+4)/12 - 2
-			cdefOffsets[i][k] = y*cdefStride + int(v) - y*12
+			x := int(v) - y*12
+			cdefOffsets[i][k] = y*cdefStride + x
+			cdefSteps[i][k] = [2]int8{int8(y), int8(x)}
 		}
 	}
 }
@@ -132,24 +137,6 @@ func (r *builder[T]) cdefBlock(p, x, y, w, h, pri, sec, dir, damping int) {
 	}
 	c := &r.filter.params
 	*c = cdefParams{pri: int32(pri), sec: int32(sec), dir: dir}
-	if x >= 2 && y >= 2 && x+w+2 <= pw && y+h+2 <= ph {
-		o := (y-2-top)*st + x - 2
-		r.k.around(tmp, src.pix, o, st, h)
-		c.open = true
-	} else {
-		for j := range h + 4 {
-			row := tmp[j*cdefStride:][:12]
-			sy := y + j - 2
-			for i := range row {
-				sx := x + i - 2
-				if sy < 0 || sy >= ph || sx < 0 || sx >= pw {
-					row[i] = cdefLarge
-				} else {
-					row[i] = uint16(src.pix[(sy-top)*st+sx])
-				}
-			}
-		}
-	}
 	if pri != 0 {
 		c.priShift = uint8(max(0, damping-log2(uint32(pri))))
 		c.priTap = [2]int32{4, 2}
@@ -160,7 +147,24 @@ func (r *builder[T]) cdefBlock(p, x, y, w, h, pri, sec, dir, damping int) {
 	if sec != 0 {
 		c.secShift = uint8(damping - log2(uint32(sec)))
 	}
-	r.k.cdef(dst.pix[y*dst.stride+x:], dst.stride, tmp, w, h, c)
+	out := dst.pix[y*dst.stride+x:]
+	if x >= 2 && y >= 2 && x+w+2 <= pw && y+h+2 <= ph {
+		r.k.cdefOpen(out, dst.stride, src.pix, (y-top)*st+x, st, w, h, c, tmp)
+		return
+	}
+	for j := range h + 4 {
+		row := tmp[j*cdefStride:][:12]
+		sy := y + j - 2
+		for i := range row {
+			sx := x + i - 2
+			if sy < 0 || sy >= ph || sx < 0 || sx >= pw {
+				row[i] = cdefLarge
+			} else {
+				row[i] = uint16(src.pix[(sy-top)*st+sx])
+			}
+		}
+	}
+	r.k.cdef(out, dst.stride, tmp, w, h, c)
 }
 
 type cdefParams struct {
@@ -168,7 +172,12 @@ type cdefParams struct {
 	priShift, secShift uint8
 	priTap             [2]int32
 	dir                int
-	open               bool // all samples around the block exist
+}
+
+// cdefOpen filters a block with samples all around it.
+func cdefOpen[T sample](dst []T, st int, src []T, o, ss, w, h int, c *cdefParams, tmp *cdefBlock) {
+	cdefAround(tmp, src, o-2*ss-2, ss, h)
+	cdefFilter(dst, st, tmp, w, h, c)
 }
 
 func cdefAround[T sample](dst *cdefBlock, src []T, o, st, h int) {

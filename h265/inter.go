@@ -96,12 +96,19 @@ func (r *recon[T]) locate(w *worker, src []T, x, y, bw, bh, c int, v mv) (from [
 	}
 	width, height := w.sps.w>>sx, w.sps.h>>sy
 	ss = r.stride[c]
-	x0, y0, bw, bh := x-before, y-before, bw+more, bh+more
+	// A filter that is not in use needs nothing around the block.
+	x0, y0 := x, y
+	if fx != 0 {
+		x0, bw = x-before, bw+more
+	}
+	if fy != 0 {
+		y0, bh = y-before, bh+more
+	}
 	if x0 >= 0 && y0 >= 0 && x0+bw <= width && y0+bh <= height {
 		return src, y*ss + x, ss, fx, fy
 	}
 	pel.Around(r.edge[:], edgeStride, src, ss, x0, y0, bw, bh, width, height)
-	return r.edge[:], before*edgeStride + before, edgeStride, fx, fy
+	return r.edge[:], (y-y0)*edgeStride + x - x0, edgeStride, fx, fy
 }
 
 // interWide is inter for one plane with samples of more than 12 bits.

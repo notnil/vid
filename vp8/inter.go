@@ -36,7 +36,7 @@ func (w *worker) predict(dst []uint8, ds int, r *plane, x, y, bw, bh, vx, vy int
 	x, y = x+vx>>3, y+vy>>3
 	vx, vy = vx&7, vy&7
 	src, o, stride := r.p, y*r.stride+x, r.stride
-	if x < 2 || y < 2 || x+bw+3 > r.w || y+bh+4 > r.h {
+	if vx != 0 && (x < 2 || x+bw+3 > r.w) || vy != 0 && (y < 2 || y+bh+4 > r.h) || x < 0 || y < 0 || x+bw > r.w || y+bh > r.h {
 		// Samples outside are like the nearest ones inside.
 		const es = edgeStride
 		for j := range bh + 6 {
@@ -58,6 +58,18 @@ func (w *worker) predict(dst []uint8, ds int, r *plane, x, y, bw, bh, vx, vy int
 	}
 	if vx|vy == 0 {
 		copyBlock(dst, ds, src[o:], stride, bw, bh)
+		return
+	}
+	if bw < 16 && hasAVX2 {
+		switch {
+		case vy == 0:
+			narrowAcross(dst, ds, src, o, stride, bw, bh, &w.filters[vx])
+		case vx == 0:
+			narrowDown(dst, ds, src, o, stride, bw, bh, &w.filters[vy])
+		default:
+			narrowAcross(w.rows[:], 16, src, o-2*stride, stride, 8, bh+5, &w.filters[vx])
+			narrowDown(dst, ds, w.rows[:], 32, 16, bw, bh, &w.filters[vy])
+		}
 		return
 	}
 	out, os := dst, ds

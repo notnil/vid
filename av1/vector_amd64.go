@@ -64,7 +64,7 @@ func vectorize[T sample](k *kernels[T], depth int) {
 	k.cols = filterColsVector[T]
 	k.rows = filterRowsVector[T]
 	k.cdef = cdefVector[T]
-	k.around = aroundVector[T]
+	k.cdefOpen = cdefOpenVector[T]
 	k.direction = directionVector[T]
 	k.wienerH = wienerHVector[T]
 	k.wienerV = wienerVVector[T]
@@ -477,10 +477,158 @@ func downWords[D lane, S lane](dst []D, ds int, src []S, o, ss, w, h int, f *[8]
 	}
 }
 
+// columns filters samples of 8 bits in columns of eight, with two lines in a
+// register. What lies between the two directions is then small and in one piece.
+func columns[D, S lane](dst []D, ds int, src []S, o, ss, w, h int, fh, fv *[8]int8, mid []int16, first, only, second finish) {
+	left, up, n := 3, 3, h+7
+	switch {
+	case fv == nil:
+		up, n = 0, h
+	case fv[0]|fv[7] == 0:
+		up, n = 2, h+5
+	}
+	if fh == nil {
+		left = 0
+	}
+	w = max(w, 8)
+	from, to := span(src, o-up*ss-left, ss, w+8, n), span(dst, 0, ds, w, h)
+	line := unsafe.Pointer((*[8 * (128 + 8)]int16)(mid))
+	for x := 0; x < w; x += 8 {
+		s, d := pointer[S](from, x), pointer[D](to, x)
+		switch {
+		case fv == nil:
+			across8[D](d, ds, s, ss, h, fh, only)
+		case fh == nil:
+			downBytes8[D](d, ds, s, ss, h, fv, only)
+		default:
+			across8[int16](line, 8, s, ss, n, fh, first)
+			downWords8[D](d, ds, line, h, fv, second)
+		}
+	}
+}
+
+// twoLines returns 16 bytes from o and 16 from o+ss on.
+func twoLines(p unsafe.Pointer, o, ss int) u8 {
+	return u8{}.SetLo(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, o)))).SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, o+ss))))
+}
+
+// weaveLow puts the first eight bytes of the lines in a and b side by side.
+func weaveLow(a, b u8) u8 {
+	return a.ReshapeToUint64s().InterleaveLoGrouped(b.ReshapeToUint64s()).ReshapeToUint8s().PermuteOrZeroGrouped(mask(&pairs))
+}
+
+var pairs = laneMask(0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15)
+
+func across8[D lane](to unsafe.Pointer, ds int, from unsafe.Pointer, ss, h int, f *[8]int8, e finish) {
+	add, scale, low, up := splat(int16(e.add)), splat(1<<(16-e.shift)), splat(e.low), splat(e.up)
+	if f[0]|f[7] == 0 {
+		c0, c1, c2 := bytePair(f[1], f[2]), bytePair(f[3], f[4]), bytePair(f[5], f[6])
+		m0, m1, m2 := mask(&pairsAt[1]), mask(&pairsAt[3]), mask(&pairsAt[5])
+		for y := 0; y < h; y += 2 {
+			next := 1
+			if y+1 == h {
+				next = 0
+			}
+			v := twoLines(from, y*ss, next*ss)
+			a := v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(c0)
+			b := v.PermuteOrZeroGrouped(m1).DotProductPairsSaturated(c1)
+			c := v.PermuteOrZeroGrouped(m2).DotProductPairsSaturated(c2)
+			store8x2At[D](to, y*ds, (y+next)*ds, a.Add(c).Add(b).Add(add).MulHigh(scale).Max(low).Min(up))
+		}
+		return
+	}
+	c0, c1, c2, c3 := bytePair(f[0], f[1]), bytePair(f[2], f[3]), bytePair(f[4], f[5]), bytePair(f[6], f[7])
+	m0, m1, m2, m3 := mask(&pairsAt[0]), mask(&pairsAt[2]), mask(&pairsAt[4]), mask(&pairsAt[6])
+	for y := 0; y < h; y += 2 {
+		next := 1
+		if y+1 == h {
+			next = 0
+		}
+		v := twoLines(from, y*ss, next*ss)
+		a := v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(c0)
+		b := v.PermuteOrZeroGrouped(m1).DotProductPairsSaturated(c1)
+		c := v.PermuteOrZeroGrouped(m2).DotProductPairsSaturated(c2)
+		d := v.PermuteOrZeroGrouped(m3).DotProductPairsSaturated(c3)
+		store8x2At[D](to, y*ds, (y+next)*ds, a.Add(d).Add(b.Add(c)).Add(add).MulHigh(scale).Max(low).Min(up))
+	}
+}
+
+func downBytes8[D lane](to unsafe.Pointer, ds int, from unsafe.Pointer, ss, h int, f *[8]int8, e finish) {
+	add, scale, low, up := splat(int16(e.add)), splat(1<<(16-e.shift)), splat(e.low), splat(e.up)
+	at := func(i int) u8 { return weaveLow(twoLines(from, i*ss, ss), twoLines(from, (i+1)*ss, ss)) }
+	p0, p1 := at(0), at(2)
+	if f[0]|f[7] == 0 {
+		c0, c1, c2 := bytePair(f[1], f[2]), bytePair(f[3], f[4]), bytePair(f[5], f[6])
+		for y := 0; y < h; y += 2 {
+			p2 := at(y + 4)
+			v := p0.DotProductPairsSaturated(c0).Add(p2.DotProductPairsSaturated(c2)).Add(p1.DotProductPairsSaturated(c1))
+			store8x2At[D](to, y*ds, (y+1)*ds, v.Add(add).MulHigh(scale).Max(low).Min(up))
+			p0, p1 = p1, p2
+		}
+		return
+	}
+	c0, c1, c2, c3 := bytePair(f[0], f[1]), bytePair(f[2], f[3]), bytePair(f[4], f[5]), bytePair(f[6], f[7])
+	p2 := at(4)
+	for y := 0; y < h; y += 2 {
+		p3 := at(y + 6)
+		v := p0.DotProductPairsSaturated(c0).Add(p3.DotProductPairsSaturated(c3)).
+			Add(p1.DotProductPairsSaturated(c1).Add(p2.DotProductPairsSaturated(c2)))
+		store8x2At[D](to, y*ds, (y+1)*ds, v.Add(add).MulHigh(scale).Max(low).Min(up))
+		p0, p1, p2 = p1, p2, p3
+	}
+}
+
+// downWords8 filters lines of eight numbers without gaps between them.
+func downWords8[D lane](to unsafe.Pointer, ds int, from unsafe.Pointer, h int, f *[8]int8, e finish) {
+	add, sh := splat32(e.add), count32(e.shift)
+	at := func(i int) (i16, i16) {
+		a, b := loadAt[int16](from, 8*i), loadAt[int16](from, 8*i+8)
+		return a.InterleaveLoGrouped(b), a.InterleaveHiGrouped(b)
+	}
+	a0, b0 := at(0)
+	a1, b1 := at(2)
+	if f[0]|f[7] == 0 {
+		c0, c1, c2 := splatPair(int32(f[1]), int32(f[2])), splatPair(int32(f[3]), int32(f[4])), splatPair(int32(f[5]), int32(f[6]))
+		for y := 0; y < h; y += 2 {
+			a2, b2 := at(y + 4)
+			a := a0.DotProductPairs(c0).Add(a1.DotProductPairs(c1)).Add(a2.DotProductPairs(c2)).Add(add)
+			b := b0.DotProductPairs(c0).Add(b1.DotProductPairs(c1)).Add(b2.DotProductPairs(c2)).Add(add)
+			storeSums[D](to, y*ds, ds, a.ShiftRight(sh), b.ShiftRight(sh))
+			a0, b0, a1, b1 = a1, b1, a2, b2
+		}
+		return
+	}
+	c0, c1 := splatPair(int32(f[0]), int32(f[1])), splatPair(int32(f[2]), int32(f[3]))
+	c2, c3 := splatPair(int32(f[4]), int32(f[5])), splatPair(int32(f[6]), int32(f[7]))
+	a2, b2 := at(4)
+	for y := 0; y < h; y += 2 {
+		a3, b3 := at(y + 6)
+		a := a0.DotProductPairs(c0).Add(a1.DotProductPairs(c1)).Add(a2.DotProductPairs(c2).Add(a3.DotProductPairs(c3))).Add(add)
+		b := b0.DotProductPairs(c0).Add(b1.DotProductPairs(c1)).Add(b2.DotProductPairs(c2).Add(b3.DotProductPairs(c3))).Add(add)
+		storeSums[D](to, y*ds, ds, a.ShiftRight(sh), b.ShiftRight(sh))
+		a0, b0, a1, b1, a2, b2 = a1, b1, a2, b2, a3, b3
+	}
+}
+
+// storeSums stores two lines of eight values, limited to the range of the type.
+func storeSums[D lane](to unsafe.Pointer, o, ds int, a, b i32) {
+	v := a.SaturateToInt16ConcatGrouped(b)
+	if bytewise[D]() {
+		v = clamp(v, splat(255))
+	}
+	store8x2At[D](to, o, o+ds, v)
+}
+
 func blockVector[T sample](dst []T, ds int, src []T, o, ss, w, h int, fh, fv *[8]int8, mid []int16, depth int) {
 	bits, _ := pairFormat(depth)
 	top := int16(1)<<depth - 1
 	switch {
+	case bytewise[T]() && (fh != nil && fv != nil || w <= 8 && (fh != nil || fv != nil)):
+		only := finish{32, 6, 0, 255}
+		if fv == nil {
+			only.add = 34
+		}
+		columns(dst, ds, src, o, ss, w, h, fh, fv, mid, finish{2, 2, -32768, 32767}, only, finish{512, 10, 0, 255})
 	case fh != nil && fv != nil:
 		shift := 6 - bits
 		across(mid, midStride, src, o-3*ss, ss, w, h+7, fh, finish{1 << shift >> 1, shift, -32768, 32767})
@@ -513,6 +661,8 @@ func pairVector[T sample](dst []int16, src []T, o, ss, w, h int, fh, fv *[8]int8
 	only := first
 	only.add -= bias << shift
 	switch {
+	case bytewise[T]() && (fh != nil && fv != nil || w <= 8 && (fh != nil || fv != nil)):
+		columns(dst, w, src, o, ss, w, h, fh, fv, mid, first, only, finish{32, 6, -32768, 32767})
 	case fh != nil && fv != nil:
 		across(mid, midStride, src, o-3*ss, ss, w, h+7, fh, first)
 		down(dst, w, mid, 3*midStride, midStride, w, h, fv, finish{32 - bias<<6, 6, -32768, 32767})
@@ -550,10 +700,14 @@ func warpTaps(f, step int) (a, b, c, d i16) {
 }
 
 func warpAcrossVector[T sample](mid *[16 * 8]int16, src []T, o, ss int, m *[4]int16, fx, bits int) {
+	o -= 3*ss + 3
+	if bytewise[T]() {
+		warpAcrossBytes(mid, span(src, o, ss, 16, 15), ss, int(m[0]), int(m[1]), fx)
+		return
+	}
 	shift := 7 - bits
 	add, sh := splat32(1<<shift>>1), count32(shift)
 	low, high := archsimd.LoadUint32x8Array(&halves), archsimd.LoadUint32x8Array(&upper)
-	o -= 3*ss + 3
 	var rows [2]i32
 	for y := range 16 {
 		k := min(y, 14)
@@ -567,6 +721,57 @@ func warpAcrossVector[T sample](mid *[16 * 8]int16, src []T, o, ss int, m *[4]in
 		if y&1 != 0 {
 			swapMiddle(rows[0].SaturateToInt16ConcatGrouped(rows[1])).StoreArray((*[16]int16)(mid[(y-1)*8:]))
 		}
+	}
+}
+
+// warpBytes holds the warp filters, with one more behind the last. Taps that are
+// four apart are next to each other: such pairs never sum up to more than
+// 32767.
+var warpBytes = func() (t [len(warpFilters) + 1][8]int8) {
+	for i, f := range warpFilters {
+		for k, v := range f {
+			t[i][k&3*2+k>>2] = v
+		}
+	}
+	return
+}()
+
+// warpWindows picks the samples for the first four and the last four filters.
+var warpWindows = func() (t [2][32]int8) {
+	for i := range t {
+		for k := range 32 {
+			t[i][k] = int8(4*i + k>>3 + k&7>>1 + k&1*4)
+		}
+	}
+	return
+}()
+
+var warpOrder = [8]uint32{0, 4, 1, 5, 2, 6, 3, 7}
+
+func warpAcrossBytes(mid *[16 * 8]int16, from unsafe.Pointer, ss, step, slope, fx int) {
+	m0, m1 := mask(&warpWindows[0]), mask(&warpWindows[1])
+	// The sums have a range of less than 1<<16, but reach beyond 1<<15.
+	bias, back := splat(1<<14-4), splat(1<<11)
+	order := archsimd.LoadUint32x8Array(&warpOrder)
+	line := func(y int) i16 {
+		row := archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(from, y*ss)))
+		v := u8{}.SetLo(row).SetHi(row)
+		f := fx + y*slope + 512
+		at := func(i int) archsimd.Int8x16 {
+			return archsimd.LoadInt8x16Array((*[16]int8)(unsafe.Pointer(&warpBytes[64+(f+i*step)>>10])))
+		}
+		four := func(i int) archsimd.Int8x32 {
+			a := archsimd.Int8x32{}.SetLo(at(i)).SetHi(at(i + 2)).AsInt64x4()
+			b := archsimd.Int8x32{}.SetLo(at(i + 1)).SetHi(at(i + 3)).AsInt64x4()
+			return a.InterleaveLoGrouped(b).AsInt8x32()
+		}
+		return v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(four(0)).
+			ConcatAddPairsGrouped(v.PermuteOrZeroGrouped(m1).DotProductPairsSaturated(four(4)))
+	}
+	for y := 0; y < 16; y += 2 {
+		s := line(y).ConcatAddPairsGrouped(line(min(y+1, 14)))
+		s = s.Sub(bias).ShiftAllRight(3).Add(back)
+		s.AsInt32x8().Permute(order).StoreArray((*[8]int32)(unsafe.Pointer(&mid[8*y])))
 	}
 }
 

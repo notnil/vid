@@ -75,6 +75,7 @@ func (r *builder[T]) build(d *job) {
 				r.x0, r.x1, r.y0, r.y1 = t.x0, t.x1, t.y0, t.y1
 				blocks := t.out.blocks[t.out.rows[at]:t.out.rows[at+1]]
 				for b := range blocks {
+					d.mark(&blocks[b])
 					if blocks[b].inter {
 						r.interBlock(&cursors[k], &blocks[b])
 					} else {

@@ -131,15 +131,61 @@ func put2[T sample](p unsafe.Pointer, a, b, n int, v, w i16) {
 		store2[T](p, a, b, v, w)
 		return
 	}
-	var t [32]T
-	store2[T](unsafe.Pointer(&t), 0, 16, v, w)
-	if n == 8 {
-		*(*[8]T)(pointer[T](p, a)) = [8]T(t[:8])
-		*(*[8]T)(pointer[T](p, b)) = [8]T(t[16:24])
+	var t [4]uint64
+	if bytewise[T]() {
+		join(v, w).ReshapeToUint64s().StoreArray(&t)
+		putPart(unsafe.Add(p, a), n, t[0], t[1])
+		putPart(unsafe.Add(p, b), n, t[2], t[3])
 		return
 	}
-	copy(unsafe.Slice((*T)(pointer[T](p, a)), n), t[:n])
-	copy(unsafe.Slice((*T)(pointer[T](p, b)), n), t[16:])
+	v.AsUint64x4().StoreArray(&t)
+	putWords(unsafe.Add(p, 2*a), n, &t)
+	w.AsUint64x4().StoreArray(&t)
+	putWords(unsafe.Add(p, 2*b), n, &t)
+}
+
+// put1 stores the first n samples of v at a.
+func put1[T sample](p unsafe.Pointer, a, n int, v i16) {
+	var t [4]uint64
+	if !bytewise[T]() {
+		if n >= 16 {
+			v.StoreArray(wordsAt(p, a))
+			return
+		}
+		v.AsUint64x4().StoreArray(&t)
+		putWords(unsafe.Add(p, 2*a), n, &t)
+		return
+	}
+	j := join(v, v)
+	if n >= 16 {
+		j.GetLo().StoreArray((*[16]uint8)(unsafe.Add(p, a)))
+		return
+	}
+	j.ReshapeToUint64s().StoreArray(&t)
+	putPart(unsafe.Add(p, a), n, t[0], t[1])
+}
+
+// putPart stores the first n of 16 bytes, an even number.
+func putPart(p unsafe.Pointer, n int, lo, hi uint64) {
+	if n&8 != 0 {
+		*(*uint64)(p) = lo
+		p, lo = unsafe.Add(p, 8), hi
+	}
+	if n&4 != 0 {
+		*(*uint32)(p) = uint32(lo)
+		p, lo = unsafe.Add(p, 4), lo>>32
+	}
+	if n&2 != 0 {
+		*(*uint16)(p) = uint16(lo)
+	}
+}
+
+func putWords(p unsafe.Pointer, n int, t *[4]uint64) {
+	if n&8 != 0 {
+		*(*[2]uint64)(p) = [2]uint64(t[:2])
+		p, t[0], t[1] = unsafe.Add(p, 16), t[2], t[3]
+	}
+	putPart(p, 2*n&15, t[0], t[1])
 }
 
 func clamp(v, top i16) i16 { return v.Max(i16{}).Min(top) }
@@ -209,7 +255,11 @@ func lumaVector[T sample](dst []int16, src []T, o, ss, w, h, fx, fy int, down ui
 		} else {
 			acrossWords(t[:], src, o-3*ss-3, ss, w, h+7, &lumaWords[fx], 4, down)
 		}
-		downWords(dst, t[:], 0, predStride, w, h, &lumaWords[fy], 4, 6)
+		if w <= 8 {
+			narrowDown(dst, t[:], h, &lumaWords[fy], 4)
+		} else {
+			downWords(dst, t[:], 0, predStride, w, h, &lumaWords[fy], 4, 6)
+		}
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -236,7 +286,11 @@ func chromaVector[T sample](dst []int16, src []T, o, ss, w, h, fx, fy int, down 
 		} else {
 			acrossWords(t[:], src, o-ss-1, ss, w, h+3, &chromaWords[fx], 2, down)
 		}
-		downWords(dst, t[:], 0, predStride, w, h, &chromaWords[fy], 2, 6)
+		if w <= 8 {
+			narrowDown(dst, t[:], h, &chromaWords[fy], 2)
+		} else {
+			downWords(dst, t[:], 0, predStride, w, h, &chromaWords[fy], 2, 6)
+		}
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -252,7 +306,79 @@ func whole[T sample](dst []int16, src []T, o, ss, w, h int, down uint) {
 	}
 }
 
+// The filters for up to eight samples take two lines at a time, one in each
+// half of a register.
+
+func half(p unsafe.Pointer, o int) *[8]int16 { return (*[8]int16)(unsafe.Add(p, 2*o)) }
+
+func storeHalves(p unsafe.Pointer, y int, v i16) {
+	v.GetLo().StoreArray(half(p, y*predStride))
+	v.GetHi().StoreArray(half(p, (y+1)*predStride))
+}
+
+func loadHalves(p unsafe.Pointer, y int) i16 {
+	return i16{}.SetLo(archsimd.LoadInt16x8Array(half(p, y*predStride))).SetHi(archsimd.LoadInt16x8Array(half(p, (y+1)*predStride)))
+}
+
+// twoLines returns 16 bytes from o and 16 from o+ss on.
+func twoLines(p unsafe.Pointer, o, ss int) u8 {
+	return u8{}.SetLo(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, o)))).SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, o+ss))))
+}
+
+func narrowAcross8[T sample](dst []int16, src []T, o, ss, h int, taps *byteTaps) {
+	c0, c1, c2, c3 := mask(&taps[0]), mask(&taps[1]), mask(&taps[2]), mask(&taps[3])
+	m0, m1, m2, m3 := mask(&pairsAt[0]), mask(&pairsAt[2]), mask(&pairsAt[4]), mask(&pairsAt[6])
+	p, to := span(src, o, ss, 16, h), span(dst, 0, predStride, 8, h+h&1)
+	for y := 0; y < h; y += 2 {
+		next := ss
+		if y+1 == h {
+			next = 0
+		}
+		v := twoLines(p, y*ss, next)
+		a := v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(c0)
+		b := v.PermuteOrZeroGrouped(m1).DotProductPairsSaturated(c1)
+		c := v.PermuteOrZeroGrouped(m2).DotProductPairsSaturated(c2)
+		d := v.PermuteOrZeroGrouped(m3).DotProductPairsSaturated(c3)
+		storeHalves(to, y, a.Add(d).Add(b.Add(c)))
+	}
+}
+
+func narrowAcross4[T sample](dst []int16, src []T, o, ss, h int, taps *byteTaps) {
+	c0, c1 := mask(&taps[0]), mask(&taps[1])
+	m0, m1 := mask(&pairsAt[0]), mask(&pairsAt[2])
+	p, to := span(src, o, ss, 16, h), span(dst, 0, predStride, 8, h+h&1)
+	for y := 0; y < h; y += 2 {
+		next := ss
+		if y+1 == h {
+			next = 0
+		}
+		v := twoLines(p, y*ss, next)
+		storeHalves(to, y, v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(c0).Add(v.PermuteOrZeroGrouped(m1).DotProductPairsSaturated(c1)))
+	}
+}
+
+// narrowDown applies a vertical filter of 2n taps to lines of the scratch.
+func narrowDown(dst, src []int16, h int, taps *wordTaps, n int) {
+	c0, c1, c2, c3 := words(&taps[0]), words(&taps[1]), words(&taps[2]), words(&taps[3])
+	p, d := span(src, 0, predStride, 8, h+2*n-1), span(dst, 0, predStride, 8, h)
+	for y := 0; y < h; y += 2 {
+		r0, r1, r2, r3 := loadHalves(p, y), loadHalves(p, y+1), loadHalves(p, y+2), loadHalves(p, y+3)
+		a := r0.InterleaveLoGrouped(r1).DotProductPairs(c0).Add(r2.InterleaveLoGrouped(r3).DotProductPairs(c1))
+		b := r0.InterleaveHiGrouped(r1).DotProductPairs(c0).Add(r2.InterleaveHiGrouped(r3).DotProductPairs(c1))
+		if n == 4 {
+			r0, r1, r2, r3 = loadHalves(p, y+4), loadHalves(p, y+5), loadHalves(p, y+6), loadHalves(p, y+7)
+			a = a.Add(r0.InterleaveLoGrouped(r1).DotProductPairs(c2)).Add(r2.InterleaveLoGrouped(r3).DotProductPairs(c3))
+			b = b.Add(r0.InterleaveHiGrouped(r1).DotProductPairs(c2)).Add(r2.InterleaveHiGrouped(r3).DotProductPairs(c3))
+		}
+		storeHalves(d, y, a.ShiftAllRight(6).SaturateToInt16ConcatGrouped(b.ShiftAllRight(6)))
+	}
+}
+
 func acrossBytes8[T sample](dst []int16, src []T, o, ss, w, h int, taps *byteTaps) {
+	if w <= 8 {
+		narrowAcross8(dst, src, o, ss, h, taps)
+		return
+	}
 	c0, c1, c2, c3 := mask(&taps[0]), mask(&taps[1]), mask(&taps[2]), mask(&taps[3])
 	m0, m1, m2, m3 := mask(&pairsAt[0]), mask(&pairsAt[2]), mask(&pairsAt[4]), mask(&pairsAt[6])
 	order := archsimd.LoadUint32x8Array(&halves)
@@ -270,6 +396,10 @@ func acrossBytes8[T sample](dst []int16, src []T, o, ss, w, h int, taps *byteTap
 }
 
 func acrossBytes4[T sample](dst []int16, src []T, o, ss, w, h int, taps *byteTaps) {
+	if w <= 8 {
+		narrowAcross4(dst, src, o, ss, h, taps)
+		return
+	}
 	c0, c1 := mask(&taps[0]), mask(&taps[1])
 	m0, m1 := mask(&pairsAt[0]), mask(&pairsAt[2])
 	order := archsimd.LoadUint32x8Array(&halves)
@@ -390,6 +520,13 @@ func putVector[T sample](dst []T, ds int, p []int16, w, h int, down uint, top in
 	// Shift with a multiplication, as shifts by a variable count are slow.
 	r, m, t := splat(1<<down>>1), splat(1<<(16-down)), splat(int16(top))
 	d, s := span(dst, 0, ds, w, h), span(p, 0, predStride, whole16(w), h)
+	if w == 8 {
+		for y := 0; y < h; y += 2 {
+			store8x2[T](d, y*ds, (y+1)*ds, clamp(loadHalves(s, y).AddSaturated(r).MulHigh(m), t))
+		}
+		archsimd.ClearAVXUpperBits()
+		return
+	}
 	for x := 0; x < w; x += 16 {
 		for y := 0; y < h; y += 2 {
 			a := predRow(s, y, x).AddSaturated(r).MulHigh(m)
@@ -403,6 +540,13 @@ func putVector[T sample](dst []T, ds int, p []int16, w, h int, down uint, top in
 func mixVector[T sample](dst []T, ds int, p, q []int16, w, h int, down uint, top int32) {
 	r, m, t := splat(1<<down>>1), splat(1<<(16-down)), splat(int16(top))
 	d, a, b := span(dst, 0, ds, w, h), span(p, 0, predStride, whole16(w), h), span(q, 0, predStride, whole16(w), h)
+	if w == 8 {
+		for y := 0; y < h; y += 2 {
+			store8x2[T](d, y*ds, (y+1)*ds, clamp(loadHalves(a, y).AddSaturated(loadHalves(b, y)).AddSaturated(r).MulHigh(m), t))
+		}
+		archsimd.ClearAVXUpperBits()
+		return
+	}
 	for x := 0; x < w; x += 16 {
 		for y := 0; y < h; y += 2 {
 			v := predRow(a, y, x).AddSaturated(predRow(b, y, x)).AddSaturated(r).MulHigh(m)
@@ -774,68 +918,65 @@ func edgeChromaVector[T sample](p []T, at, across, along, n int, tc *[4]int32, t
 	archsimd.ClearAVXUpperBits()
 }
 
-func saoBandsVector[T sample](dst, src []T, offset *[4]int16, first, depth int) {
-	x := 0
-	if depth <= 12 {
-		var table [16]int16
-		for i, v := range offset {
-			table[i], table[8+i] = v, v
-		}
-		tab := words(&table).AsInt8x32()
-		start, wrap := splat(int16(first)), splat(31)
-		four := splat(4)
-		mul, one := splat(0x202), splat(0x100)
-		top := splat(1<<depth - 1)
-		shift := splat(1 << (21 - depth))
-		block := func(x int) i16 {
-			v := load(src, x)
-			k := v.AsUint16x16().MulHigh(shift.AsUint16x16()).AsInt16x16().Sub(start).And(wrap)
-			d := tab.PermuteOrZeroGrouped(k.Mul(mul).Add(one).AsInt8x32()).AsInt16x16()
-			return clamp(v.Add(d.And(below(k, four))), top)
-		}
-		for ; x+32 <= len(dst); x += 32 {
-			store2[T](unsafe.Pointer((*[32]T)(dst[x:])), 0, 16, block(x), block(x+16))
-		}
-		if x+16 <= len(dst) {
-			v := block(x)
-			put2[T](unsafe.Pointer((*[16]T)(dst[x:])), 0, 0, 16, v, v)
-			x += 16
-		}
-		archsimd.ClearAVXUpperBits()
+func saoBandsVector[T sample](dst []T, ds int, src []T, o, ss, w, h int, offset *[4]int16, first, depth int) {
+	if depth > 12 {
+		saoBandsScalar(dst, ds, src, o, ss, w, h, offset, first, depth)
+		return
 	}
-	if x < len(dst) {
-		saoBandsScalar(dst[x:], src[x:], offset, first, depth)
+	var table [16]int16
+	for i, v := range offset {
+		table[i], table[8+i] = v, v
 	}
+	tab := words(&table).AsInt8x32()
+	start, wrap := splat(int16(first)), splat(31)
+	four := splat(4)
+	mul, one := splat(0x202), splat(0x100)
+	top := splat(1<<depth - 1)
+	shift := splat(1 << (21 - depth))
+	block := func(v i16) i16 {
+		k := v.AsUint16x16().MulHigh(shift.AsUint16x16()).AsInt16x16().Sub(start).And(wrap)
+		d := tab.PermuteOrZeroGrouped(k.Mul(mul).Add(one).AsInt8x32()).AsInt16x16()
+		return clamp(v.Add(d.And(below(k, four))), top)
+	}
+	p, q := span(dst, 0, ds, w, h), span(src, o, ss, whole16(w), h)
+	for y := range h {
+		x := 0
+		for ; x+32 <= w; x += 32 {
+			store2[T](p, y*ds+x, y*ds+x+16, block(loadAt[T](q, y*ss+x)), block(loadAt[T](q, y*ss+x+16)))
+		}
+		for ; x < w; x += 16 {
+			put1[T](p, y*ds+x, w-x, block(loadAt[T](q, y*ss+x)))
+		}
+	}
+	archsimd.ClearAVXUpperBits()
 }
 
-func saoEdgesVector[T sample](dst, src, a, b []T, offsets *[5]int16, top int32) {
-	x := 0
-	if top <= 4095 {
-		var table [16]int16
-		for i, v := range offsets {
-			table[i], table[8+i] = v, v
-		}
-		tab := words(&table).AsInt8x32()
-		two := splat(2)
-		mul, one, t := splat(0x202), splat(0x100), splat(int16(top))
-		block := func(x int) i16 {
-			v, p, q := load(src, x), load(a, x), load(b, x)
-			// A true comparison is minus one.
-			k := two.Add(below(v, p)).Sub(below(p, v)).Add(below(v, q)).Sub(below(q, v))
-			d := tab.PermuteOrZeroGrouped(k.Mul(mul).Add(one).AsInt8x32()).AsInt16x16()
-			return clamp(v.Add(d), t)
-		}
-		for ; x+32 <= len(dst); x += 32 {
-			store2[T](unsafe.Pointer((*[32]T)(dst[x:])), 0, 16, block(x), block(x+16))
-		}
-		if x+16 <= len(dst) {
-			v := block(x)
-			put2[T](unsafe.Pointer((*[16]T)(dst[x:])), 0, 0, 16, v, v)
-			x += 16
-		}
-		archsimd.ClearAVXUpperBits()
+func saoEdgesVector[T sample](dst []T, ds int, src []T, o, ss, d, w, h int, offsets *[5]int16, top int32) {
+	if top > 4095 {
+		saoEdgesScalar(dst, ds, src, o, ss, d, w, h, offsets, top)
+		return
 	}
-	if x < len(dst) {
-		saoEdgesScalar(dst[x:], src[x:], a[x:], b[x:], offsets, top)
+	var table [16]int16
+	for i, v := range offsets {
+		table[i], table[8+i] = v, v
 	}
+	tab := words(&table).AsInt8x32()
+	mul, two, t := splat(0x202), splat(0x504), splat(int16(top))
+	p, q := span(dst, 0, ds, w, h), span(src, o-d, ss, whole16(w)+2*d, h)
+	block := func(x int) i16 {
+		a, v, b := loadAt[T](q, x), loadAt[T](q, x+d), loadAt[T](q, x+2*d)
+		// A true comparison is minus one. two is where offset 2 has its bytes.
+		k := below(v, a).Sub(below(a, v)).Add(below(v, b)).Sub(below(b, v))
+		return clamp(v.Add(tab.PermuteOrZeroGrouped(k.Mul(mul).Add(two).AsInt8x32()).AsInt16x16()), t)
+	}
+	for y := range h {
+		x := 0
+		for ; x+32 <= w; x += 32 {
+			store2[T](p, y*ds+x, y*ds+x+16, block(y*ss+x), block(y*ss+x+16))
+		}
+		for ; x < w; x += 16 {
+			put1[T](p, y*ds+x, w-x, block(y*ss+x))
+		}
+	}
+	archsimd.ClearAVXUpperBits()
 }

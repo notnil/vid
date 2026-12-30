@@ -480,6 +480,67 @@ func filterDown(dst []uint8, ds int, src []uint8, o, stride, h int, t *taps) {
 	archsimd.ClearAVXUpperBits()
 }
 
+// two returns 16 bytes from o and 16 from o+ss on.
+func two(p unsafe.Pointer, o, ss int) archsimd.Uint8x32 {
+	return archsimd.Uint8x32{}.SetLo(archsimd.LoadUint8x16Array(line16(p, o))).SetHi(archsimd.LoadUint8x16Array(line16(p, o+ss)))
+}
+
+// put2 stores the first w numbers of each half as bytes.
+func put2(p unsafe.Pointer, o, ds, w int, v i16) {
+	var t [4]uint64
+	clampU8(v).ToBits().ReshapeToUint8s().PermuteOrZeroGrouped(mask(&packLo)).ReshapeToUint64s().StoreArray(&t)
+	if w == 8 {
+		*(*uint64)(unsafe.Add(p, o)), *(*uint64)(unsafe.Add(p, o+ds)) = t[0], t[2]
+	} else {
+		*(*uint32)(unsafe.Add(p, o)), *(*uint32)(unsafe.Add(p, o+ds)) = uint32(t[0]), uint32(t[2])
+	}
+}
+
+// narrowAcross and narrowDown filter blocks of eight or four columns. They
+// have a line in each half of a register. The first may write one more row if
+// h is odd.
+func narrowAcross(dst []uint8, ds int, src []uint8, o, stride, w, h int, t *taps) {
+	round := archsimd.BroadcastInt16x16(64)
+	left, right, outer := mask(&pairLeft), mask(&pairRight), mask(&pairOuter)
+	c0, c1, c2 := pairOf(t[0], t[5]), pairOf(t[1], t[3]), pairOf(t[2], t[4])
+	n := (h + 1) &^ 1
+	p, out := span(src, o-2, stride, 16, n), span(dst, 0, ds, w, n)
+	long := t[0] != 0 || t[5] != 0
+	for y := 0; y < h; y += 2 {
+		v := two(p, y*stride, stride)
+		s := v.PermuteOrZeroGrouped(left).DotProductPairsSaturated(c1).AddSaturated(v.PermuteOrZeroGrouped(right).DotProductPairsSaturated(c2))
+		if long {
+			s = s.AddSaturated(v.PermuteOrZeroGrouped(outer).DotProductPairsSaturated(c0))
+		}
+		put2(out, y*ds, ds, w, s.AddSaturated(round).ShiftAllRight(7))
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
+func narrowDown(dst []uint8, ds int, src []uint8, o, stride, w, h int, t *taps) {
+	round := archsimd.BroadcastInt16x16(64)
+	c0, c1, c2 := pairOf(t[0], t[5]), pairOf(t[1], t[3]), pairOf(t[2], t[4])
+	p, out := span(src, o-2*stride, stride, 16, h+5), span(dst, 0, ds, w, h)
+	alternate := mask(&pairs)
+	side := func(a, b archsimd.Uint8x32) archsimd.Uint8x32 {
+		return a.ReshapeToUint64s().InterleaveLoGrouped(b.ReshapeToUint64s()).ReshapeToUint8s().PermuteOrZeroGrouped(alternate)
+	}
+	long := t[0] != 0 || t[5] != 0
+	// Each has two lines, the second of which is the first of the next.
+	r0, r1, r2, r3 := two(p, 0, stride), two(p, stride, stride), two(p, 2*stride, stride), two(p, 3*stride, stride)
+	for y := 0; y < h; y += 2 {
+		r4 := two(p, (y+4)*stride, stride)
+		s := side(r1, r3).DotProductPairsSaturated(c1).AddSaturated(side(r2, r4).DotProductPairsSaturated(c2))
+		r5 := two(p, (y+5)*stride, stride)
+		if long {
+			s = s.AddSaturated(side(r0, r5).DotProductPairsSaturated(c0))
+		}
+		put2(out, y*ds, ds, w, s.AddSaturated(round).ShiftAllRight(7))
+		r0, r1, r2, r3 = r2, r3, r4, r5
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
 // copyBlock copies h rows of 16, 8, or 4 samples.
 func copyBlock(dst []uint8, ds int, src []uint8, ss, w, h int) {
 	p, q := span(src, 0, ss, w, h), span(dst, 0, ds, w, h)

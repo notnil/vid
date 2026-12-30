@@ -36,7 +36,7 @@ type kernels[T sample] struct {
 	cols      func(pix []T, o, st, n, taps int, l *limits)
 	rows      func(pix []T, o, st, n, taps int, l *limits)
 	cdef      func(dst []T, st int, tmp *cdefBlock, w, h int, c *cdefParams)
-	around    func(dst *cdefBlock, src []T, o, st, h int)
+	cdefOpen  func(dst []T, st int, src []T, o, ss, w, h int, c *cdefParams, tmp *cdefBlock)
 	direction func(img []T, st int, depth uint) (int, uint32)
 	wienerH   func(dst []uint16, src []T, f *[4]int32, round, limit int32, shift uint8)
 	wienerV   func(dst []T, mid []uint16, f *[4]int32, round, limit int32, shift uint8)
@@ -54,7 +54,7 @@ func scalarKernels[T sample]() kernels[T] {
 		predSmooth[T], predSmoothV[T], predSmoothH[T], predPaeth[T], predFilter[T],
 		slant[T], transpose[T], chooseBefore[T], addAC[T], putPalette[T],
 		inverse, turn8, addResidue[T], addFlat[T],
-		filterCols[T], filterRows[T], cdefFilter[T], cdefAround[T], cdefDirection[T],
+		filterCols[T], filterRows[T], cdefFilter[T], cdefOpen[T], cdefDirection[T],
 		wienerH[T], wienerV[T], sgrStats[T], sgrEven[T], sgrOdd[T], sgrFull[T], sgrMix[T],
 	}
 }

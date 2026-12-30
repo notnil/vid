@@ -43,58 +43,58 @@ func (s *symDecoder) refill() {
 }
 
 func (s *symDecoder) norm(dif uint64, rng uint32) {
-	d := bits.LeadingZeros16(uint16(rng))
+	d := bits.LeadingZeros32(rng << 16)
 	s.dif = dif << (d & 63)
 	s.rng = rng << (d & 31)
-	s.cnt -= int32(d)
-	if s.cnt < 0 {
+	if s.cnt -= int32(d); s.cnt < 0 {
 		s.refill()
 	}
 }
 
-// bit decodes an equiprobable bit.
-func (s *symDecoder) bit() uint32 {
-	v := s.rng>>8<<7 + 4
+// split decodes a bit that is 1 for the lower v of the range. There are no
+// branches on the bit, as most would be hard to predict.
+func (s *symDecoder) split(v uint32) uint32 {
 	vw := uint64(v) << 48
-	if s.dif >= vw {
-		s.norm(s.dif-vw, s.rng-v)
-		return 0
+	dif, b := bits.Sub64(s.dif, vw, 0)
+	dif += vw & -b
+	rng := s.rng - v
+	rng ^= (rng ^ v) & -uint32(b)
+	d := bits.LeadingZeros32(rng << 16)
+	s.dif = dif << (d & 63)
+	s.rng = rng << (d & 31)
+	if s.cnt -= int32(d); s.cnt < 0 {
+		s.refill()
 	}
-	s.norm(s.dif, v)
-	return 1
+	return uint32(b)
 }
 
-func (s *symDecoder) boolP(f uint32) uint32 {
-	v := (s.rng>>8)*(f>>6)>>1 + 4
-	vw := uint64(v) << 48
-	if s.dif >= vw {
-		s.norm(s.dif-vw, s.rng-v)
-		return 0
-	}
-	s.norm(s.dif, v)
-	return 1
-}
+// bit decodes an equiprobable bit.
+func (s *symDecoder) bit() uint32 { return s.split(s.rng>>8<<7 + 4) }
+
+func (s *symDecoder) boolP(f uint32) uint32 { return s.split((s.rng>>8)*(f>>6)>>1 + 4) }
 
 func (s *symDecoder) bool(cdf *[2]uint16) uint32 {
-	p := uint32(cdf[0])
+	p, n := uint32(cdf[0]), uint32(cdf[1])
 	b := s.boolP(p)
 	if !s.keep {
-		n := uint32(cdf[1])
-		rate := 4 + n>>4
-		if b != 0 {
-			cdf[0] = uint16(p + (32768-p)>>rate)
-		} else {
-			cdf[0] = uint16(p - p>>rate)
-		}
-		if n < 32 {
-			cdf[1]++
-		}
+		// The probability moves towards 32768 or 0.
+		rate := (4 + n>>4) & 31
+		one := -b
+		cdf[0] = uint16(p + (((p^one)+b+32768&one)>>rate ^ ^one) - ^one)
+		cdf[1] = uint16(n + (n-32)>>31)
 	}
 	return b
 }
 
 // symbol decodes one of n+1 symbols.
 func (s *symDecoder) symbol(cdf []uint16, n int) int {
+	if n > 3 && hasAVX2 {
+		return s.symbolVector(cdf, n)
+	}
+	return s.symbolScalar(cdf, n)
+}
+
+func (s *symDecoder) symbolScalar(cdf []uint16, n int) int {
 	cdf = cdf[:n+1]
 	c := uint32(s.dif >> 48)
 	r := s.rng >> 8
@@ -175,7 +175,7 @@ func (s *symDecoder) symbol4(cdf *[4]uint16) int {
 }
 
 // symbol3 decodes one of three symbols.
-func (s *symDecoder) symbol3(cdf *[4]uint16) int { return s.symbol(cdf[:], 2) }
+func (s *symDecoder) symbol3(cdf *[4]uint16) int { return s.symbolScalar(cdf[:], 2) }
 
 // high decodes the part of a coefficient level from 3 up to 15.
 func (s *symDecoder) high(cdf *[4]uint16) int {

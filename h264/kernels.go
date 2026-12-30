@@ -3,9 +3,8 @@ package h264
 // kernels are the inner loops for one type of samples. Most have a vector
 // version for samples of eight bits.
 type kernels[T sample] struct {
-	// luma interpolates w x h samples at a quarter position. The source
-	// starts two samples to the left of and above the block.
-	luma func(dst []T, ds int, src []T, ss, w, h, fx, fy int, top int32)
+	// luma interpolates w x h samples from src[o] on at a quarter position.
+	luma func(dst []T, ds int, src []T, o, ss, w, h, fx, fy int, top int32)
 	// chroma interpolates at an eighth position.
 	chroma func(dst []T, ds int, src []T, ss, w, h, fx, fy int)
 	// mix averages src into dst.
@@ -50,12 +49,11 @@ func newKernels[T sample]() kernels[T] {
 	return k
 }
 
-func lumaScalar[T sample](dst []T, ds int, src []T, ss, w, h, fx, fy int, top int32) {
-	const o = 2
-	at := func(x, y int) int32 { return int32(src[(y+o)*ss+x+o]) }
+func lumaScalar[T sample](dst []T, ds int, src []T, o, ss, w, h, fx, fy int, top int32) {
+	at := func(x, y int) int32 { return int32(src[o+y*ss+x]) }
 	if fx|fy == 0 {
 		for y := range h {
-			copy(dst[y*ds:][:w], src[(y+o)*ss+o:])
+			copy(dst[y*ds:][:w], src[o+y*ss:])
 		}
 		return
 	}
@@ -109,9 +107,10 @@ func lumaScalar[T sample](dst []T, ds int, src []T, ss, w, h, fx, fy int, top in
 
 func chromaScalar[T sample](dst []T, ds int, src []T, ss, w, h, fx, fy int) {
 	a, b, c, d := int32((8-fx)*(8-fy)), int32(fx*(8-fy)), int32((8-fx)*fy), int32(fx*fy)
+	next := min(fy, 1) * ss // the line below the block counts only if needed
 	for y := range h {
 		row := dst[y*ds:][:w]
-		s, t := src[y*ss:][:w+1], src[(y+1)*ss:][:w+1]
+		s, t := src[y*ss:][:w+1], src[y*ss+next:][:w+1]
 		for x := range row {
 			row[x] = T((a*int32(s[x]) + b*int32(s[x+1]) + c*int32(t[x]) + d*int32(t[x+1]) + 32) >> 6)
 		}

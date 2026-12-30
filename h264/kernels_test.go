@@ -42,8 +42,8 @@ func TestKernels(t *testing.T) {
 		for _, w := range []int{4, 8, 16} {
 			for _, h := range []int{4, 8, 16} {
 				for f := range 16 {
-					fast.luma(a[at:], stride, src[at:], stride, w, h, f&3, f>>2, 255)
-					lumaScalar(b[at:], stride, src[at:], stride, w, h, f&3, f>>2, 255)
+					fast.luma(a[at:], stride, src, at, stride, w, h, f&3, f>>2, 255)
+					lumaScalar(b[at:], stride, src, at, stride, w, h, f&3, f>>2, 255)
 					check("luma", w, h, f&3, f>>2)
 				}
 				fx, fy := r.IntN(8), r.IntN(8)

@@ -49,9 +49,11 @@ type picture struct {
 
 	// These are complete once parsed is closed.
 	cdf    *cdfs
-	motion []temporal  // of units of 8x8 samples; nil if nothing moves
 	segs   *segmentMap // nil if all are 0
 	parsed chan struct{}
+
+	motion []temporal    // of units of 8x8 samples; nil if nothing moves
+	moved  chan struct{} // closed once motion is complete
 
 	identity bool // the planes are green, blue and red
 	damaged  atomic.Bool
@@ -67,7 +69,7 @@ var (
 )
 
 func newPicture(s *seqHeader, h *frameHeader) *picture {
-	p := &picture{w: h.upW, format: s.format(), s: s, h: h, done: make(chan struct{}), parsed: make(chan struct{}), identity: s.mtrx == 0}
+	p := &picture{w: h.upW, format: s.format(), s: s, h: h, done: make(chan struct{}), parsed: make(chan struct{}), moved: make(chan struct{}), identity: s.mtrx == 0}
 	size := 64 << b2i(s.sb128)
 	aw, ah := (h.upW+size-1)&^(size-1), (h.h+size-1)&^(size-1)
 	for c := range p.planes() {

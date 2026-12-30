@@ -117,9 +117,60 @@ func join16(p unsafe.Pointer, a, b int) u8 {
 	return u8{}.SetLo(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, a)))).SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, b))))
 }
 
+var (
+	from0 = laneMask(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8)
+	from2 = laneMask(2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10)
+	from4 = laneMask(4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12)
+	from6 = laneMask(6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14)
+)
+
+// put8 stores eight numbers from each half as bytes, limited to their range.
+func put8(d unsafe.Pointer, a, b int, v i16) {
+	var t [4]uint64
+	clampTo(v, splat(255)).AsUint8x32().PermuteOrZeroGrouped(mask(&packLo)).ReshapeToUint64s().StoreArray(&t)
+	*(*uint64)(unsafe.Add(d, a)), *(*uint64)(unsafe.Add(d, b)) = t[0], t[2]
+}
+
+// acrossBytes8 and downBytes8 are for blocks of up to eight columns. They have
+// a line in each half of a register.
+func acrossBytes8(dst []uint8, ds int, src []uint8, o, stride, h int, taps *[8]int16) {
+	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
+	m0, m2, m4, m6 := mask(&from0), mask(&from2), mask(&from4), mask(&from6)
+	s, d := span(src, o-3, stride, 16, h), span(dst, 0, ds, 8, h)
+	for y := 0; y < h; y += 2 {
+		next := min(y+1, h-1)
+		v := join16(s, y*stride, next*stride)
+		put8(d, y*ds, next*ds, total(v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(c01), v.PermuteOrZeroGrouped(m2).DotProductPairsSaturated(c23),
+			v.PermuteOrZeroGrouped(m4).DotProductPairsSaturated(c45), v.PermuteOrZeroGrouped(m6).DotProductPairsSaturated(c67)))
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
+func downBytes8(dst []uint8, ds int, src []uint8, o, stride, h int, taps *[8]int16) {
+	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
+	rows := (h + 1) &^ 1
+	s, d := span(src, o-3*stride, stride, 16, rows+7), span(dst, 0, ds, 8, rows)
+	// at has lines y and y+1 side by side, and y+1 and y+2.
+	at := func(y int) u8 {
+		a, b := join16(s, y*stride, (y+1)*stride), join16(s, (y+1)*stride, (y+2)*stride)
+		return a.ReshapeToUint64s().InterleaveLoGrouped(b.ReshapeToUint64s()).ReshapeToUint8s().PermuteOrZeroGrouped(mask(&pairs))
+	}
+	p0, p1, p2 := at(0), at(2), at(4)
+	for y := 0; y < h; y += 2 {
+		p3 := at(y + 6)
+		put8(d, y*ds, (y+1)*ds, total(p0.DotProductPairsSaturated(c01), p1.DotProductPairsSaturated(c23), p2.DotProductPairsSaturated(c45), p3.DotProductPairsSaturated(c67)))
+		p0, p1, p2 = p1, p2, p3
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
 // acrossBytes makes the even and the odd samples on their own, as then the
 // pairs that the multiplication wants are in place in memory.
 func acrossBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]int16, _ int32) {
+	if w <= 8 {
+		acrossBytes8(dst, ds, src, o, stride, h, taps)
+		return
+	}
 	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
 	top := splat(255)
 	n := (max(w, 16) + 15) &^ 15
@@ -158,6 +209,10 @@ func acrossBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8
 func weave(a, b i16) u8 { return a.Or(b.ShiftAllLeft(8)).AsUint8x32() }
 
 func downBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]int16, _ int32) {
+	if w <= 8 {
+		downBytes8(dst, ds, src, o, stride, h, taps)
+		return
+	}
 	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
 	top := splat(255)
 	n := 16
