@@ -17,6 +17,7 @@ import (
 type Writer struct {
 	w       io.Writer
 	seeker  io.WriteSeeker // nil if the file has fragments
+	reader  io.Reader      // of the same file, if the index goes to the front
 	start   int64          // of the file
 	at      int64          // position after what was written, from start
 	mdat    int64
@@ -70,7 +71,7 @@ type fragment struct {
 }
 
 // NewWriter returns a writer for a file with one index, at its end. Close
-// writes it.
+// writes it. See NewFastStartWriter for a file to be played from the web.
 func NewWriter(w io.WriteSeeker, streams ...vid.Stream) (*Writer, error) {
 	x, err := newWriter(w, streams)
 	if err != nil {
@@ -86,6 +87,20 @@ func NewWriter(w io.WriteSeeker, streams ...vid.Stream) (*Writer, error) {
 	x.mdat = int64(len(b))
 	b = append(b, 0, 0, 0, 1, 'm', 'd', 'a', 't', 0, 0, 0, 0, 0, 0, 0, 0)
 	return x, x.write(b)
+}
+
+// NewFastStartWriter is like NewWriter, but the index comes before the packets,
+// so that a player can start before it has the whole file. The size of the index
+// is known only at the end: Close moves the packets to make room, which reads
+// and writes the file once more. If Close fails, the file may be damaged.
+//
+// A file must be open for reading too, as it is after os.Create.
+func NewFastStartWriter(w io.ReadWriteSeeker, streams ...vid.Stream) (*Writer, error) {
+	x, err := NewWriter(w, streams...)
+	if err == nil {
+		x.reader = w
+	}
+	return x, err
 }
 
 // NewFragmentedWriter returns a writer for a file in pieces, each with its own
@@ -208,21 +223,95 @@ func (x *Writer) Close() error {
 		}
 		return err
 	}
+	err := x.finish()
+	x.err = err
+	if err == nil {
+		x.err = errClosed
+	}
+	return err
+}
+
+// finish writes the index and the size of the data.
+func (x *Writer) finish() error {
+	for _, o := range x.streams {
+		if len(o.sizes) > 0 {
+			o.addTime(o.lastDur)
+		}
+	}
 	size := x.at - x.mdat
-	b := boxes{}
-	b.movie(x.streams, false)
-	if err := x.write(b); err != nil {
-		return err
+	mdat := x.mdat
+	if x.reader == nil {
+		b := boxes{}
+		b.movie(x.streams, false)
+		if err := x.write(b); err != nil {
+			return err
+		}
+	} else {
+		b := frontIndex(x.streams)
+		if err := x.move(int64(len(b))); err != nil {
+			return err
+		}
+		if err := x.writeAt(b, x.mdat); err != nil {
+			return err
+		}
+		mdat += int64(len(b))
+		x.at += int64(len(b))
 	}
-	if _, err := x.seeker.Seek(x.start+x.mdat+8, io.SeekStart); err != nil {
-		return err
-	}
-	if _, err := x.w.Write(binary.BigEndian.AppendUint64(nil, uint64(size))); err != nil {
+	if err := x.writeAt(binary.BigEndian.AppendUint64(nil, uint64(size)), mdat+8); err != nil {
 		return err
 	}
 	_, err := x.seeker.Seek(x.start+x.at, io.SeekStart)
-	x.err = errClosed
 	return err
+}
+
+func (x *Writer) writeAt(b []byte, at int64) error {
+	if _, err := x.seeker.Seek(x.start+at, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := x.w.Write(b)
+	return err
+}
+
+// frontIndex returns an index that stands before the data, and moves the
+// chunks by its size.
+func frontIndex(streams []*output) boxes {
+	moved := 0
+	for {
+		b := boxes{}
+		b.movie(streams, false)
+		// The size changes at most once per stream, when the move takes its
+		// offsets past 32 bits.
+		d := len(b) - moved
+		if d == 0 {
+			return b
+		}
+		for _, o := range streams {
+			for i := range o.chunks {
+				o.chunks[i].at += int64(d)
+			}
+		}
+		moved = len(b)
+	}
+}
+
+// move moves the data towards the end of the file by d bytes. It starts with
+// the last bytes, so that it does not overwrite any that it still needs.
+func (x *Writer) move(d int64) error {
+	buf := make([]byte, min(x.at-x.mdat, 1<<20))
+	for end := x.at; end > x.mdat; {
+		b := buf[:min(end-x.mdat, int64(len(buf)))]
+		end -= int64(len(b))
+		if _, err := x.seeker.Seek(x.start+end, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(x.reader, b); err != nil {
+			return err
+		}
+		if err := x.writeAt(b, end+d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // collect adds a packet to the current fragment.
@@ -487,21 +576,18 @@ func (b *boxes) track(o *output, i int, fragments bool) {
 						b.box("url ", func() { b.u32(1) })
 					})
 				})
-				b.box("stbl", func() { b.tables(o, fragments) })
+				b.box("stbl", func() { b.tables(o) })
 			})
 		})
 	})
 }
 
-func (b *boxes) tables(o *output, fragments bool) {
+func (b *boxes) tables(o *output) {
 	b.box("stsd", func() {
 		b.u32(0, 1)
 		d, _ := o.description()
 		*b = append(*b, d...)
 	})
-	if !fragments && len(o.sizes) > 0 {
-		o.addTime(o.lastDur)
-	}
 	b.box("stts", func() {
 		b.u32(0, uint32(len(o.times)))
 		for _, e := range o.times {

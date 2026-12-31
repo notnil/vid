@@ -76,6 +76,11 @@ is like that of `mp4`. Then pass each frame to `enc.Encode`
 and write the packets that it returns. At the end, do the same with those of
 `enc.Flush`, and close the writer. The [example](example_test.go) has all of it.
 
+`mp4.NewWriter` puts the index at the end of the file. For video on the web, use
+`mp4.NewFastStartWriter`: the index comes first, so that a player can start
+before it has the whole file. `mp4.NewFragmentedWriter` is for output that is
+played while it is written, or that cannot seek.
+
 - `Quality` is a constant rate factor. It goes from 1 to 51 for H.264, where the
   default is 23, and H.265, where it is 28. It goes from 1 to 63 for VP8, with
   the default 30, VP9, with 32, and AV1, with 32.
