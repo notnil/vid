@@ -2,6 +2,7 @@ package mp4
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -121,6 +122,15 @@ func (b *buffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (b *buffer) Read(p []byte) (int, error) {
+	if b.at >= len(b.b) {
+		return 0, io.EOF
+	}
+	n := copy(p, b.b[b.at:])
+	b.at += n
+	return n, nil
+}
+
 func (b *buffer) Seek(o int64, whence int) (int64, error) {
 	switch whence {
 	case io.SeekCurrent:
@@ -136,16 +146,19 @@ func TestWrite(t *testing.T) {
 	data, _ := os.ReadFile("testdata/index.mp4")
 	r, list := readAll(t, data)
 	for _, shift := range []time.Duration{0, 1500 * time.Millisecond, -time.Second} {
-		for _, fragments := range []bool{false, true} {
-			t.Run(fmt.Sprint(shift, fragments), func(t *testing.T) {
+		for _, kind := range []string{"plain", "fast start", "fragments"} {
+			t.Run(fmt.Sprint(shift, " ", kind), func(t *testing.T) {
 				b := &buffer{}
 				var w *Writer
 				var err error
 				streams := append([]vid.Stream(nil), r.Streams()...)
 				streams[0].Rotation = 90
-				if fragments {
+				switch kind {
+				case "fast start":
+					w, err = NewFastStartWriter(b, streams...)
+				case "fragments":
 					w, err = NewFragmentedWriter(struct{ io.Writer }{b}, 700*time.Millisecond, streams...)
-				} else {
+				default:
 					w, err = NewWriter(b, streams...)
 				}
 				if err != nil {
@@ -194,6 +207,116 @@ func TestWrite(t *testing.T) {
 				}
 				probe(t, got, string(out))
 			})
+		}
+	}
+}
+
+func layout(t *testing.T, data []byte) (kinds string) {
+	t.Helper()
+	children(data, func(kind string, _ []byte) error {
+		kinds += kind + " "
+		return nil
+	})
+	return kinds
+}
+
+// TestFastStart writes more than the buffer that moves the data holds, after
+// something else in a file.
+func TestFastStart(t *testing.T) {
+	data, _ := os.ReadFile("testdata/index.mp4")
+	r, _ := readAll(t, data)
+	const prefix = "something else"
+	for _, sizes := range [][]int{nil, {1}, {1<<20 - 16}, {1<<20 - 15}, {700000, 3, 900000, 5, 1200001}} {
+		f, err := os.Create(filepath.Join(t.TempDir(), "x.mp4"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		io.WriteString(f, prefix)
+		w, err := NewFastStartWriter(f, r.Streams()...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for i, n := range sizes {
+			p := make([]byte, n)
+			for j := range p {
+				p[j] = byte(j*j>>7 + j + i)
+			}
+			want = append(want, string(p))
+			at := time.Duration(i) * time.Second
+			if err := w.Write(vid.Packet{Stream: i % 2, Data: p, PTS: at, DTS: at, Duration: time.Second, Key: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		end, _ := f.Seek(0, io.SeekCurrent)
+		got, _ := os.ReadFile(f.Name())
+		if int(end) != len(got) || string(got[:len(prefix)]) != prefix {
+			t.Fatalf("%v: position %d of %d, start %q", sizes, end, len(got), got[:len(prefix)])
+		}
+		got = got[len(prefix):]
+		if l := layout(t, got); l != "ftyp moov mdat " {
+			t.Fatalf("%v: boxes %s", sizes, l)
+		}
+		_, list := readAll(t, got)
+		if len(list) != len(want) {
+			t.Fatalf("%v: %d packets", sizes, len(list))
+		}
+		for i, p := range list {
+			if p.data != want[i] {
+				t.Errorf("%v: packet %d differs", sizes, i)
+			}
+		}
+	}
+}
+
+// TestFastStartUnreadable checks that a file that cannot be read back is an
+// error, and that the data stays in place.
+func TestFastStartUnreadable(t *testing.T) {
+	data, _ := os.ReadFile("testdata/index.mp4")
+	r, _ := readAll(t, data)
+	f, err := os.OpenFile(filepath.Join(t.TempDir(), "x.mp4"), os.O_CREATE|os.O_WRONLY, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	w, err := NewFastStartWriter(f, r.Streams()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(vid.Packet{Data: []byte("data"), Key: true}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if w.Close() == nil {
+			t.Fatal("Close works")
+		}
+	}
+	if got, _ := os.ReadFile(f.Name()); !bytes.HasSuffix(got, []byte("data")) {
+		t.Error("the data is gone")
+	}
+}
+
+// TestFrontIndex checks offsets that need 64 bits only because of the index.
+func TestFrontIndex(t *testing.T) {
+	data, _ := os.ReadFile("testdata/index.mp4")
+	r, _ := readAll(t, data)
+	var streams []*output
+	for i, s := range r.Streams() {
+		streams = append(streams, &output{Stream: s, scale: 90000, sizes: []uint32{1}, keys: []uint32{1},
+			chunks: []chunk{{math.MaxUint32 - 100 - 700*int64(i), 1}}})
+	}
+	b := frontIndex(streams)
+	if n := bytes.Count(b, []byte("co64")); n != 2 {
+		t.Errorf("%d tables with 64 bits", n)
+	}
+	for i, o := range streams {
+		want := math.MaxUint32 - 100 - 700*int64(i) + int64(len(b))
+		if o.chunks[0].at != want || !bytes.Contains(b, binary.BigEndian.AppendUint64(nil, uint64(want))) {
+			t.Errorf("stream %d at %d, want %d", i, o.chunks[0].at, want)
 		}
 	}
 }
