@@ -8,7 +8,7 @@ type filterSpace struct {
 	limits [64]limits
 	// Edges are 4 samples apart, first those that go down and then those that
 	// go across. A bit of used is set if the run at that place is in use.
-	line [2][16][8]run
+	line [2][16][8 + 2]run // two more than there are, for loads of four
 	used [2][16]uint8
 }
 
@@ -31,19 +31,54 @@ func (f *filterSpace) prepare(h *header) {
 // filterRow filters a row of superblocks.
 func (b *builder[T]) filterRow(y int) {
 	for x := 0; x < b.j.cols; x += 8 {
-		for c := range b.pix {
-			b.filterSquare(c, 8*y, x)
-		}
+		b.filterSquare(0, 8*y, x)
+		b.filterSquare(1, 8*y, x)
 	}
 }
 
-// filterSquare filters a plane of a superblock: first all edges that go down,
-// then those that go across.
+// filterSquare filters the luma or both chroma planes of a superblock: first
+// all edges that go down, then those that go across.
 func (b *builder[T]) filterSquare(plane, row, col int) {
 	j := b.j
 	ssx, ssy := j.p.shiftX(plane), j.p.shiftY(plane)
 	f := &b.filter
+	f.collect(j, plane, row, col, ssx, ssy)
+	pix, stride := b.pix[plane], j.p.stride[plane]
+	other := b.pix[(plane+1)%3]
+	o := row*8>>ssy*stride + col*8>>ssx
+	depth := j.h.depth
+	for pass := range f.used {
+		across, along := 4, 8*stride
+		if pass == 1 {
+			across, along = 4*stride, 8
+		}
+		for edge, used := range &f.used[pass] {
+			line := &f.line[pass][edge]
+			at := o + edge*across
+			for i := 0; used != 0; {
+				n, runs := at+i*along, (*[4]run)(line[i&7:])
+				switch {
+				case used&3 == 0:
+				case plane > 0:
+					b.kernels.edge(pix, other, n, n, stride, pass == 1, runs, 4, 0, depth)
+				case used>>2&3 != 0:
+					b.kernels.edge(pix, pix, n, n+2*along, stride, pass == 1, runs, 4, 2, depth)
+					used >>= 2
+					i += 2
+				default:
+					b.kernels.edge(pix, nil, n, 0, stride, pass == 1, runs, 2, 0, depth)
+				}
+				used >>= 2
+				i += 2
+			}
+		}
+	}
+}
+
+// collect finds the edges of a plane of a superblock.
+func (f *filterSpace) collect(j *job, plane, row, col, ssx, ssy int) {
 	f.used = [2][16]uint8{}
+	f.line = [2][16][10]run{}
 	right, bottom := 8*j.cols, 8*j.rows
 	for y := range min(8, j.rows-row+ssy) >> ssy {
 		r := row + y<<ssy
@@ -102,33 +137,7 @@ func (b *builder[T]) filterSquare(plane, row, col int) {
 			}
 		}
 	}
-	pix, stride := b.pix[plane], j.p.stride[plane]
-	o := row*8>>ssy*stride + col*8>>ssx
-	for pass := range f.used {
-		across, along := 4, 8*stride
-		if pass == 1 {
-			across, along = 4*stride, 8
-		}
-		for edge, used := range &f.used[pass] {
-			line := &f.line[pass][edge]
-			for i := 0; used != 0; i += 2 {
-				two := used & 3
-				if used >>= 2; two == 0 {
-					continue
-				}
-				m, n := &line[i&7], &line[(i+1)&7]
-				if two&1 == 0 {
-					m = &noRun
-				} else if two&2 == 0 {
-					n = &noRun
-				}
-				b.kernels.edge(pix, o+edge*across+i*along, stride, pass == 1, m, n, j.h.depth)
-			}
-		}
-	}
 }
-
-var noRun run
 
 // add notes that eight samples along an edge need filtering.
 func (f *filterSpace) add(pass, edge, i int, r run) {
@@ -142,18 +151,25 @@ type run struct {
 	limits
 }
 
-// edgeScalar filters 16 samples along an edge, which goes across if across is
-// set, and down otherwise. The first one after it is p[o].
-func edgeScalar[T sample](p []T, o, stride int, across bool, a, b *run, depth int) {
+// edgeScalar filters n runs along an edge, which goes across if across is set,
+// and down otherwise. The first sample after it is p[o] for the first two runs
+// and q[o2] for two others, which have the limits of runs[second] on.
+func edgeScalar[T sample](p, q []T, o, o2, stride int, across bool, runs *[4]run, n, second, depth int) {
 	step, along := 1, stride
 	if across {
 		step, along = stride, 1
 	}
-	if a.width > 0 {
-		filterEdge(p, o, step, along, 8, int(a.width), a.limits, depth)
-	}
-	if b.width > 0 {
-		filterEdge(p, o+8*along, step, along, 8, int(b.width), b.limits, depth)
+	for i := range n {
+		r := &runs[i&1]
+		if i == 2 {
+			p, o = q, o2
+		}
+		if i >= 2 {
+			r = &runs[i&1+second]
+		}
+		if r.width > 0 {
+			filterEdge(p, o+i&1*8*along, step, along, 8, int(r.width), r.limits, depth)
+		}
 	}
 }
 

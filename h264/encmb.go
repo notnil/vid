@@ -15,8 +15,12 @@ type tuning struct {
 	small         bool // partitions below 16x16
 	rate          int  // 0: compare sums of differences; 1: code the best two; 2: code all likely ones
 	trellis       int  // choose levels by rate and distortion: 1: for the best choice; 2: for all
-	bframes       int
-	ahead         int // frames that the lookahead sees
+	// thorough goes on with what looks up to an eighth worse than the best so
+	// far, not just a little: partitions, intra modes, and vectors that have
+	// yet to be refined.
+	thorough bool
+	bframes  int
+	ahead    int // frames that the lookahead sees
 }
 
 // trial is a macroblock that is coded to see what it takes.
@@ -69,7 +73,10 @@ type encWorker struct {
 	work      blocks
 	trellisOn bool
 
-	hint []mv // vectors that the lookahead found, for each list
+	// whole is the least cost of a whole vector for the current partition, over
+	// all references, or 0.
+	whole int32
+	hint  []mv // vectors that the lookahead found, for each list
 }
 
 // blocks has room for transforms. It is not on the stack because the kernels

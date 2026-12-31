@@ -171,8 +171,8 @@ func (w *worker) findNeighbors() {
 		}
 		for i := range 4 {
 			w.left[i] = place{int32(w.a), int8(i)}
+			w.leftC[i] = w.left[i]
 		}
-		w.leftC = w.left
 		return
 	}
 	low := w.mby & 1

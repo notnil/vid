@@ -42,7 +42,7 @@ const (
 
 func (r *recon[T]) start(w *worker) {
 	s := w.sps
-	r.p, r.stride = planes[T](w.picture), w.stride
+	r.p, r.stride = *planes[T](w.picture), w.stride
 	r.planes = 3
 	if s.arrayType() == 0 {
 		r.planes = 1

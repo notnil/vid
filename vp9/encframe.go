@@ -257,9 +257,8 @@ func (e *Encoder) chooseFilter() {
 func (e *Encoder) complete(refer bool) {
 	if e.job.h.loop.level > 0 && (refer || inspect != nil) {
 		e.wave(1, func(*encWorker, int) {}, func(x *encWorker, y, col int) {
-			for c := range 3 {
-				x.b.filterSquare(c, y, col)
-			}
+			x.b.filterSquare(0, y, col)
+			x.b.filterSquare(1, y, col)
 		}, func(*encWorker, int) {})
 	}
 	if !refer {

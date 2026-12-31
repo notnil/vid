@@ -12,23 +12,23 @@ Frames per second. Streams are from x264: High profile with CABAC and B frames, 
 
 | Stream | CPUs | notnil/vid | gen2brain/h264 | oops1/go.264 | thesyncim/goh264 | FFmpeg |
 |---|--:|--:|--:|--:|--:|--:|
-| niklas | 1 | 194 | 104 | 86 | 103 | 368 |
-| niklas | 4 | 671 | 237 | 84 | 105 | 667 |
-| niklas-base | 1 | 238 | 104 | 113 | 90 | 480 |
-| niklas-base | 4 | 747 | 311 | 116 | 91 | 968 |
-| crowd | 1 | 465 | 255 | 232 | 258 | 741 |
-| crowd | 4 | 1197 | 596 | 240 | 260 | 1250 |
-| sports1080 | 1 | 89 | 44 | 41 | 38 | 172 |
-| sports1080 | 4 | 275 | 114 | 39 | 38 | 407 |
+| niklas | 1 | 213 | 109 | 90 | 106 | 387 |
+| niklas | 4 | 744 | 266 | 91 | 106 | 870 |
+| niklas-base | 1 | 280 | 114 | 124 | 100 | 513 |
+| niklas-base | 4 | 990 | 382 | 132 | 100 | 1176 |
+| crowd | 1 | 494 | 255 | 238 | 259 | 769 |
+| crowd | 4 | 1610 | 629 | 244 | 259 | 1333 |
+| sports1080 | 1 | 102 | 46 | 42 | 38 | 181 |
+| sports1080 | 4 | 374 | 126 | 41 | 39 | 471 |
 
 Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
 
 | Stream | notnil/vid | gen2brain/h264 | oops1/go.264 | thesyncim/goh264 |
 |---|--:|--:|--:|--:|
-| niklas | **24 MB, 2582** | 31 MB, 755 | 166 MB, 11395 | 224 MB, 2210 |
-| niklas-base | **21 MB, 1625** | 26 MB, 617 | 167 MB, 10923 | 226 MB, 2011 |
-| crowd | **8 MB, 3914** | 8 MB, 1145 | 81 MB, 4787 | 106 MB, 3574 |
-| sports1080 | **52 MB, 3665** | 69 MB, 1047 | 534 MB, 37343 | 744 MB, 3249 |
+| niklas | **23 MB, 2617** | 31 MB, 755 | 166 MB, 11399 | 224 MB, 2210 |
+| niklas-base | **21 MB, 1626** | 26 MB, 617 | 167 MB, 10934 | 226 MB, 2011 |
+| crowd | **7 MB, 3868** | 8 MB, 1142 | 81 MB, 4784 | 106 MB, 3574 |
+| sports1080 | **50 MB, 3707** | 69 MB, 1045 | 534 MB, 37352 | 744 MB, 3249 |
 
 ## H.264 encoding
 
@@ -36,9 +36,9 @@ How much larger files are than those of x264 with the preset medium, on average 
 
 | Encoder | niklas PSNR | niklas SSIM | crowd PSNR | crowd SSIM | sports PSNR | sports SSIM |
 |---|--:|--:|--:|--:|--:|--:|
-| effort 1 | **+44.7%** | **+51.9%** | **+55.3%** | **+74.7%** | **+41.1%** | **+44.8%** |
-| effort 3 | **+11.5%** | **+7.9%** | **+10.9%** | **+14.7%** | **+16.6%** | **+17.2%** |
-| effort 5 | -1.6% | -0.4% | -2.2% | **+9.1%** | **+6.1%** | **+9.3%** |
+| effort 1 | **+46.4%** | **+53.6%** | **+55.4%** | **+74.9%** | **+41.9%** | **+45.2%** |
+| effort 3 | **+13.0%** | **+9.3%** | **+11.4%** | **+14.8%** | **+16.8%** | **+16.7%** |
+| effort 5 | -0.6% | **+0.5%** | -1.6% | **+9.2%** | **+6.5%** | **+9.3%** |
 | effort 7 | -4.1% | -0.2% | -3.1% | **+8.5%** | **+4.8%** | **+9.5%** |
 | effort 9 | -4.7% | -0.9% | -3.1% | **+8.7%** | **+4.4%** | **+9.2%** |
 | x264 superfast | +57.8% | +43.4% | +49.6% | +41.2% | +54.6% | +44.1% |
@@ -50,14 +50,14 @@ Speed in frames per second at quality 25, and what each frame allocates on 4 CPU
 
 | Encoder | niklas, 1 CPU | niklas, 4 CPUs | crowd, 1 CPU | crowd, 4 CPUs | sports, 1 CPU | sports, 4 CPUs | Memory per frame |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| effort 1 | 33.0 | 118.5 | 85.1 | 205.0 | 35.2 | 135.7 | 1.1 MB, 49 allocations |
-| effort 3 | 21.0 | 66.0 | 54.0 | 158.0 | 23.6 | 81.8 | 1.7 MB, 95 allocations |
-| effort 5 | 17.3 | 48.5 | 39.1 | 96.2 | 19.0 | 62.6 | 2.4 MB, 107 allocations |
-| effort 7 | 8.1 | 26.9 | 17.5 | 46.5 | 9.2 | 32.6 | 2.7 MB, 116 allocations |
-| effort 9 | 7.5 | 24.2 | 13.0 | 36.4 | 8.1 | 27.9 | 2.8 MB, 121 allocations |
-| x264 superfast | 112.5 | 247.0 | 436.2 | 729.1 | 179.3 | 398.3 |  |
-| x264 medium | 27.9 | 55.8 | 80.2 | 181.9 | 40.7 | 98.8 |  |
-| x264 slower | 10.5 | 25.0 | 24.8 | 58.9 | 15.2 | 42.6 |  |
+| effort 1 | 39.7 | 137.6 | 123.7 | 306.4 | 42.1 | 161.4 | 1.1 MB, 49 allocations |
+| effort 3 | 25.3 | 75.8 | 68.8 | 196.8 | 30.3 | 104.8 | 1.7 MB, 93 allocations |
+| effort 5 | 20.9 | 54.9 | 47.2 | 111.0 | 24.9 | 79.2 | 2.4 MB, 107 allocations |
+| effort 7 | 8.2 | 26.9 | 17.8 | 46.9 | 9.2 | 32.8 | 2.7 MB, 116 allocations |
+| effort 9 | 7.6 | 24.6 | 13.2 | 37.0 | 8.1 | 28.0 | 2.8 MB, 118 allocations |
+| x264 superfast | 109.2 | 251.6 | 434.9 | 697.3 | 166.3 | 373.1 |  |
+| x264 medium | 27.5 | 55.7 | 78.7 | 178.4 | 40.4 | 99.7 |  |
+| x264 slower | 10.2 | 25.0 | 24.8 | 59.5 | 15.3 | 42.6 |  |
 | go.264 | 2.0 | 2.0 | 4.6 | 4.6 | 2.4 | 2.4 | 6.2 MB, 50740 allocations |
 
 ## H.265 decoding
@@ -66,23 +66,23 @@ Frames per second. Streams are from x265: the preset medium at 8 bits, and `10` 
 
 | Stream | CPUs | notnil/vid | gen2brain/h265 | FFmpeg |
 |---|--:|--:|--:|--:|
-| niklas | 1 | 330 | 79 | 317 |
-| niklas | 4 | 901 | 227 | 606 |
-| crowd | 1 | 618 | 183 | 690 |
-| crowd | 4 | 1085 | 356 | 952 |
-| sports1080 | 1 | 152 | 40 | 143 |
-| sports1080 | 4 | 398 | 130 | 400 |
-| sports1080-10 | 1 | 106 | 17 | 107 |
-| sports1080-10 | 4 | 328 | 53 | 331 |
+| niklas | 1 | 344 | 79 | 347 |
+| niklas | 4 | 1013 | 232 | 682 |
+| crowd | 1 | 625 | 182 | 730 |
+| crowd | 4 | 1162 | 372 | 1020 |
+| sports1080 | 1 | 144 | 39 | 147 |
+| sports1080 | 4 | 594 | 144 | 433 |
+| sports1080-10 | 1 | 104 | 17 | 103 |
+| sports1080-10 | 4 | 409 | 67 | 337 |
 
 Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
 
 | Stream | notnil/vid | gen2brain/h265 |
 |---|--:|--:|
-| niklas | 22 MB, 1341 | 55 MB, 117450 |
-| crowd | 7 MB, 1831 | 44 MB, 38522 |
-| sports1080 | 42 MB, 1739 | 116 MB, 391757 |
-| sports1080-10 | 76 MB, 1767 | 129 MB, 8169 |
+| niklas | 21 MB, 1345 | 55 MB, 117502 |
+| crowd | 7 MB, 1831 | 44 MB, 38514 |
+| sports1080 | 42 MB, 1753 | 116 MB, 391769 |
+| sports1080-10 | 74 MB, 1771 | 129 MB, 8247 |
 
 ## H.265 encoding
 
@@ -92,29 +92,29 @@ How much larger files are than those of x265 with the preset medium, on average 
 |---|--:|--:|--:|--:|--:|--:|
 | effort 1 | **+71.8%** | **+85.5%** | **+37.9%** | **+26.2%** | **+69.2%** | **+61.2%** |
 | effort 3 | **+26.0%** | **+21.6%** | **+13.0%** | **+4.2%** | **+35.2%** | **+29.8%** |
-| effort 5 | **+7.6%** | **+1.4%** | -0.6% | -5.5% | **+15.6%** | **+12.3%** |
+| effort 5 | **+7.8%** | **+1.5%** | -0.6% | -5.8% | **+16.0%** | **+12.6%** |
 | effort 7 | **+7.1%** | **+0.7%** | -2.5% | -8.0% | **+16.4%** | **+12.3%** |
 | effort 9 | **+5.2%** | -1.1% | -3.8% | -9.3% | **+14.6%** | **+11.0%** |
 | x265 superfast | +21.0% | +31.7% | +5.9% | +11.7% | +17.1% | +31.0% |
 | x265 medium | 0 | 0 | 0 | 0 | 0 | 0 |
 | x265 slower | -20.1% | -17.1% | -19.6% | -12.1% | -19.6% | -15.1% |
-| effort 5, key frames | **+356.3%** | **+370.1%** | **+305.0%** | **+320.2%** | **+412.1%** | **+413.1%** |
+| effort 5, key frames | **+356.8%** | **+370.7%** | **+305.1%** | **+320.6%** | **+412.5%** | **+413.7%** |
 | gen2brain/h265 | +339.0% | +447.4% | +256.0% | +381.9% | +410.4% | +507.4% |
 
 Speed in frames per second at quality 28, and what each frame allocates on 4 CPUs.
 
 | Encoder | niklas, 1 CPU | niklas, 4 CPUs | crowd, 1 CPU | crowd, 4 CPUs | sports, 1 CPU | sports, 4 CPUs | Memory per frame |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| effort 1 | 27.7 | 103.4 | 74.9 | 267.5 | 35.7 | 130.8 | 1.6 MB, 112 allocations |
-| effort 3 | 17.9 | 69.5 | 38.5 | 135.8 | 18.6 | 84.6 | 2.0 MB, 126 allocations |
-| effort 5 | 9.1 | 35.5 | 16.8 | 46.2 | 13.6 | 52.4 | 2.6 MB, 139 allocations |
-| effort 7 | 6.5 | 24.4 | 12.5 | 33.9 | 9.8 | 37.7 | 3.0 MB, 150 allocations |
-| effort 9 | 4.0 | 15.8 | 7.3 | 20.1 | 5.3 | 20.9 | 3.1 MB, 151 allocations |
-| x265 superfast | 29.0 | 98.6 | 79.6 | 220.1 | 52.1 | 169.0 |  |
-| x265 medium | 15.9 | 55.6 | 45.7 | 117.0 | 23.5 | 78.6 |  |
-| x265 slower | 1.4 | 5.0 | 3.0 | 7.7 | 1.8 | 6.8 |  |
-| effort 5, key frames | 6.4 | 25.1 | 11.7 | 45.6 | 7.9 | 30.8 | 2.5 MB, 126 allocations |
-| gen2brain/h265 | 1.3 | 3.5 | 2.5 | 6.0 | 1.7 | 4.6 | 2.7 MB, 13973 allocations |
+| effort 1 | 27.8 | 104.5 | 76.5 | 272.7 | 35.8 | 135.4 | 1.6 MB, 113 allocations |
+| effort 3 | 18.1 | 69.6 | 39.4 | 138.9 | 22.1 | 84.9 | 2.0 MB, 126 allocations |
+| effort 5 | 9.2 | 35.6 | 19.1 | 54.6 | 13.9 | 53.4 | 2.6 MB, 140 allocations |
+| effort 7 | 6.5 | 25.7 | 13.1 | 36.2 | 9.9 | 38.3 | 3.0 MB, 148 allocations |
+| effort 9 | 4.0 | 15.7 | 7.5 | 20.7 | 5.4 | 20.9 | 3.2 MB, 154 allocations |
+| x265 superfast | 28.8 | 100.4 | 78.4 | 215.5 | 51.3 | 166.3 |  |
+| x265 medium | 15.9 | 52.6 | 44.8 | 113.8 | 23.2 | 78.6 |  |
+| x265 slower | 1.4 | 5.1 | 3.0 | 7.6 | 1.8 | 6.7 |  |
+| effort 5, key frames | 6.5 | 25.5 | 12.5 | 48.9 | 7.9 | 31.2 | 2.5 MB, 126 allocations |
+| gen2brain/h265 | 1.3 | 3.7 | 2.5 | 6.1 | 1.7 | 4.7 | 2.7 MB, 13973 allocations |
 
 ## VP8 decoding
 
@@ -122,20 +122,20 @@ Frames per second. Streams are from vpxenc in two passes.
 
 | Stream | CPUs | notnil/vid | gen2brain/vpx | thesyncim/govpx | FFmpeg |
 |---|--:|--:|--:|--:|--:|
-| niklas | 1 | 308 | 283 | 225 | 368 |
-| niklas | 4 | 870 | 786 | 268 | 870 |
-| crowd | 1 | 1233 | 1110 | 861 | 1316 |
-| crowd | 4 | 2654 | 2610 | 958 | 1724 |
-| sports1080 | 1 | 170 | 148 | 110 | 221 |
-| sports1080 | 4 | 511 | 458 | 147 | 511 |
+| niklas | 1 | 312 | 285 | 223 | 380 |
+| niklas | 4 | 1039 | 982 | 305 | 896 |
+| crowd | 1 | 1255 | 1123 | 870 | 1389 |
+| crowd | 4 | 2939 | 2925 | 1010 | 2381 |
+| sports1080 | 1 | 179 | 156 | 120 | 236 |
+| sports1080 | 4 | 601 | 518 | 170 | 545 |
 
 Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
 
 | Stream | notnil/vid | gen2brain/vpx | thesyncim/govpx |
 |---|--:|--:|--:|
-| niklas | **12 MB, 651** | 14 MB, 721 | 10 MB, 102 |
-| crowd | **3 MB, 912** | 5 MB, 1088 | 3 MB, 146 |
-| sports1080 | **28 MB, 885** | 29 MB, 1060 | 22 MB, 149 |
+| niklas | **12 MB, 643** | 14 MB, 719 | 10 MB, 108 |
+| crowd | **3 MB, 910** | 5 MB, 1090 | 3 MB, 152 |
+| sports1080 | **28 MB, 880** | 29 MB, 1051 | 22 MB, 139 |
 
 ## VP8 encoding
 
@@ -177,23 +177,23 @@ Frames per second. Streams are from vpxenc in two passes at 8 bits, and `crowd10
 
 | Stream | CPUs | notnil/vid | gen2brain/vpx | thesyncim/govpx | FFmpeg |
 |---|--:|--:|--:|--:|--:|
-| niklas | 1 | 276 | 163 | 157 | 385 |
-| niklas | 4 | 777 | 346 | 280 | 779 |
-| crowd | 1 | 365 | 237 | 224 | 437 |
-| crowd | 4 | 1097 | 369 | 325 | 621 |
-| sports1080 | 1 | 136 | 79 | 75 | 199 |
-| sports1080 | 4 | 421 | 168 | 124 | 404 |
-| crowd10 | 1 | 248 | 72 | 83 | 389 |
-| crowd10 | 4 | 491 | 122 | 117 | 556 |
+| niklas | 1 | 331 | 169 | 161 | 408 |
+| niklas | 4 | 965 | 386 | 296 | 811 |
+| crowd | 1 | 385 | 242 | 224 | 444 |
+| crowd | 4 | 1161 | 392 | 357 | 694 |
+| sports1080 | 1 | 184 | 83 | 79 | 228 |
+| sports1080 | 4 | 612 | 204 | 157 | 500 |
+| crowd10 | 1 | 257 | 74 | 82 | 413 |
+| crowd10 | 4 | 697 | 133 | 137 | 649 |
 
 Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
 
 | Stream | notnil/vid | gen2brain/vpx | thesyncim/govpx |
 |---|--:|--:|--:|
-| niklas | **28 MB, 2034** | 81 MB, 532787 | 10 MB, 150 |
-| crowd | **16 MB, 2440** | 107 MB, 618882 | 3 MB, 187 |
-| sports1080 | **58 MB, 2838** | 199 MB, 1396938 | 21 MB, 188 |
-| crowd10 | **29 MB, 2475** | 137 MB, 519194 | 6 MB, 188 |
+| niklas | **30 MB, 2087** | 81 MB, 532795 | 10 MB, 149 |
+| crowd | **17 MB, 2453** | 107 MB, 618879 | 3 MB, 188 |
+| sports1080 | **61 MB, 2841** | 200 MB, 1396959 | 21 MB, 186 |
+| crowd10 | **28 MB, 2482** | 137 MB, 519187 | 6 MB, 184 |
 
 ## VP9 encoding
 
@@ -233,23 +233,23 @@ Frames per second. Streams are from aomenc in two passes at 8 bits, and `crowd10
 
 | Stream | CPUs | notnil/vid | gen2brain/gav1d | FFmpeg |
 |---|--:|--:|--:|--:|
-| niklas | 1 | 174 | 142 | 309 |
-| niklas | 4 | 436 | 195 | 536 |
-| crowd | 1 | 251 | 206 | 424 |
-| crowd | 4 | 394 | 265 | 562 |
-| sports1080 | 1 | 68 | 56 | 138 |
-| sports1080 | 4 | 198 | 80 | 271 |
-| crowd10 | 1 | 172 | 72 | 295 |
-| crowd10 | 4 | 324 | 91 | 405 |
+| niklas | 1 | 190 | 152 | 355 |
+| niklas | 4 | 460 | 210 | 632 |
+| crowd | 1 | 264 | 212 | 444 |
+| crowd | 4 | 448 | 283 | 588 |
+| sports1080 | 1 | 75 | 59 | 186 |
+| sports1080 | 4 | 267 | 92 | 404 |
+| crowd10 | 1 | 181 | 74 | 325 |
+| crowd10 | 4 | 450 | 101 | 452 |
 
 Memory for decoding a whole stream on 4 CPUs: megabytes allocated, and number of allocations.
 
 | Stream | notnil/vid | gen2brain/gav1d |
 |---|--:|--:|
-| niklas | **35 MB, 2310** | 63 MB, 2230 |
-| crowd | 20 MB, 2996 | 36 MB, 3619 |
-| sports1080 | **75 MB, 15568** | 123 MB, 3191 |
-| crowd10 | 32 MB, 3544 | 54 MB, 3555 |
+| niklas | **34 MB, 2312** | 63 MB, 2237 |
+| crowd | 20 MB, 2989 | 36 MB, 3613 |
+| sports1080 | **74 MB, 15552** | 124 MB, 3217 |
+| crowd10 | 33 MB, 3550 | 54 MB, 3554 |
 
 ## AV1 encoding
 

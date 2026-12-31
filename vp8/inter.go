@@ -95,9 +95,11 @@ func (w *worker) inter(x, y int, mb *macroblock, luma []uint8, stride int, b []u
 	ref := w.refs[mb.ref]
 	var planes [3]plane
 	for c := range planes {
-		planes[c] = plane{ref.pix[c], ref.stride[c], 16 * w.mbw, ref.rows[c]}
+		// Field by field, as copies of the whole would stall.
+		p := &planes[c]
+		p.p, p.stride, p.w, p.h = ref.pix[c], ref.stride[c], 16*w.mbw, ref.rows[c]
 		if c > 0 {
-			planes[c].w = 8 * w.mbw
+			p.w = 8 * w.mbw
 		}
 	}
 	mask := -1

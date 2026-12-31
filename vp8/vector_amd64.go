@@ -257,6 +257,22 @@ func filterV(a, b []uint8, stride int, f filterParam, strong bool) {
 	}
 	// Bytes of two columns interleaved: the high one moves to the odd bytes.
 	join := func(x, y i16) archsimd.Uint16x16 { return x.Or(y.ShiftAllLeft(8)).ToBits() }
+	if !strong {
+		// Only the four columns next to the edge have changed.
+		k, l := join(e.p1, e.p0), join(e.q0, e.q1)
+		var t [16]uint32
+		k.InterleaveLoGrouped(l).ReshapeToUint32s().StoreArray((*[8]uint32)(t[:]))
+		k.InterleaveHiGrouped(l).ReshapeToUint32s().StoreArray((*[8]uint32)(t[8:]))
+		archsimd.ClearAVXUpperBits()
+		for y := range 4 {
+			o := y*stride + 2
+			binary.LittleEndian.PutUint32(line8(p, o)[:4], t[y])
+			binary.LittleEndian.PutUint32(line8(p, o+4*stride)[:4], t[8+y])
+			binary.LittleEndian.PutUint32(line8(q, o)[:4], t[4+y])
+			binary.LittleEndian.PutUint32(line8(q, o+4*stride)[:4], t[12+y])
+		}
+		return
+	}
 	k0, k1, k2, k3 := join(e.p3, e.p2), join(e.p1, e.p0), join(e.q0, e.q1), join(e.q2, e.q3)
 	m0, m1 := k0.InterleaveLoGrouped(k1).ReshapeToUint32s(), k0.InterleaveHiGrouped(k1).ReshapeToUint32s()
 	m2, m3 := k2.InterleaveLoGrouped(k3).ReshapeToUint32s(), k2.InterleaveHiGrouped(k3).ReshapeToUint32s()

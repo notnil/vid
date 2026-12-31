@@ -101,7 +101,8 @@ var hexagon = [6][2]int{{-2, 0}, {-1, -2}, {1, -2}, {2, 0}, {1, 2}, {-1, 2}}
 var square = [8][2]int{{0, -1}, {-1, 0}, {1, 0}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}
 
 // search finds a vector for a partition. The first candidate is the prediction.
-// The returned cost has the bits of the vector, but not of the reference.
+// The returned cost has the bits of the vector, but not of the reference. It is
+// very large if the reference is much worse than another.
 func (x *encWorker) search(r *surface, p part, pred mv, candidates []mv) (mv, int32) {
 	px, py := 16*x.mbx+8*p.x, 16*x.mby+8*p.y
 	const far = border - reach
@@ -157,6 +158,15 @@ func (x *encWorker) search(r *surface, p part, pred mv, candidates []mv) (mv, in
 		}
 		if c := cost(vx, vy); c < best {
 			bx, by, best = vx, vy, c
+		}
+	}
+	if !x.tune.thorough {
+		// Another reference that is this much better already stays ahead.
+		if x.whole != 0 && best > x.whole+x.whole>>4 {
+			return mv{int16(4 * bx), int16(4 * by)}, 1 << 29
+		}
+		if x.whole == 0 || best < x.whole {
+			x.whole = best
 		}
 	}
 	return x.refine(r, p, mv{int16(4 * bx), int16(4 * by)}, pred, x.tune.half, x.tune.quarter)

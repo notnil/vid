@@ -257,7 +257,8 @@ func taps(typ uint8, size, frac int) *[8]int8 {
 func (r *builder[T]) move(to target[T], p, x, y, w, h, ref int, v mv, filter [2]uint8) {
 	d := r.d
 	from := d.refs[ref]
-	pl := planeOf[T](from, p)
+	var pl plane[T]
+	setPlane(&pl, from, p)
 	sx, sy := subOf(p, d.sx), subOf(p, d.sy)
 	if d.scales[ref].on {
 		r.moveScaled(to, &pl, from, x, y, w, h, sx, sy, &d.scales[ref], v, filter)
@@ -331,7 +332,8 @@ func (r *builder[T]) moveScaled(to target[T], pl *plane[T], from *picture, x, y,
 func (r *builder[T]) warpPlane(to target[T], p, x, y, w, h, ref int, m *warp) {
 	d := r.d
 	from := d.refs[ref]
-	pl := planeOf[T](from, p)
+	var pl plane[T]
+	setPlane(&pl, from, p)
 	sx, sy := subOf(p, d.sx), subOf(p, d.sy)
 	a := &m.abcd
 	tmp := &r.inter.warped

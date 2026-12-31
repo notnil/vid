@@ -149,7 +149,11 @@ func (x *encWorker) macroblock() {
 		}
 		x.tryInter(&f.choice)
 	}
-	x.tryIntra(limit, limit+limit>>2)
+	if x.tune.thorough {
+		x.tryIntra(limit, limit+limit>>2)
+	} else {
+		x.tryIntra(limit, limit+limit>>3)
+	}
 	x.refineBest()
 	x.emit()
 }
@@ -214,7 +218,11 @@ func (x *encWorker) emit() {
 // 16x16 that cost more than limit.
 func (x *encWorker) tryIntra(best, limit int32) {
 	mode, cost := x.intra16()
-	if cost > 2*limit && best < 1<<30 {
+	far := limit + limit>>2
+	if x.tune.thorough {
+		far = 2 * limit
+	}
+	if best < 1<<30 && cost > far {
 		return
 	}
 	limit = min(limit, cost+cost>>2)
@@ -257,6 +265,14 @@ func (x *encWorker) tryIntra(best, limit int32) {
 	}
 }
 
+// margin is the cost up to which smaller partitions are worth a closer look.
+func (x *encWorker) margin(whole int32) int32 {
+	if x.tune.thorough {
+		return whole + whole>>3
+	}
+	return whole + whole>>5
+}
+
 // searchP finds motion for a macroblock of a P slice.
 func (x *encWorker) searchP(out *finds, skip mv) {
 	all := part{0, 0, 2, 2}
@@ -265,6 +281,7 @@ func (x *encWorker) searchP(out *finds, skip mv) {
 	c.lists = [4]uint8{1, 1, 1, 1}
 	near := [6]mv{x.hint[0], skip, x.mvs[0][at(-1, 0)], x.mvs[0][at(0, -1)], x.mvs[0][at(4, -1)], {}}
 	best, ref, vec := int32(1<<30), 0, mv{}
+	x.whole = 0
 	count := x.s.refs[0]
 	for r := range count {
 		pred := x.predict(0, 0, 0, 4, int8(r))
@@ -289,6 +306,7 @@ func (x *encWorker) searchP(out *finds, skip mv) {
 	total := x.price(6)
 	for b := range 4 {
 		p := part{b & 1, b >> 1, 1, 1}
+		x.whole = 0
 		pred := x.predict(0, 2*p.x, 2*p.y, 2, int8(ref))
 		v, cost := x.search(x.refs[0][ref], p, pred, []mv{vec, c.mvs[0][max(b-1, 0)]})
 		set(b, ref, v)
@@ -296,7 +314,7 @@ func (x *encWorker) searchP(out *finds, skip mv) {
 		x.fillRef(0, 2*p.x, 2*p.y, 2, 2, int8(ref))
 		x.fillMV(0, 2*p.x, 2*p.y, 2, 2, v)
 	}
-	if c.flat() || total > best+best>>3 {
+	if c.flat() || total > x.margin(best) {
 		return
 	}
 	four := c.mvs[0]
@@ -309,6 +327,7 @@ func (x *encWorker) searchP(out *finds, skip mv) {
 			if shape == shape8x16 {
 				p, b, other = part{i, 0, 1, 2}, i, i+2
 			}
+			x.whole = 0
 			pred := x.predictPart(0, i, int8(ref))
 			v, cost := x.search(x.refs[0][ref], p, pred, []mv{four[b], four[other], vec})
 			set(b, ref, v)
@@ -341,6 +360,7 @@ func (x *encWorker) searchB(out *finds, skip *choice) {
 	for l := range 2 {
 		near := [6]mv{x.hint[l], skip.mvs[l][0], x.mvs[l][at(-1, 0)], x.mvs[l][at(0, -1)], x.mvs[l][at(4, -1)], {}}
 		costs[l] = 1 << 30
+		x.whole = 0
 		count := x.s.refs[l]
 		for r := range count {
 			pred := x.predict(l, 0, 0, 4, int8(r))
@@ -376,6 +396,7 @@ func (x *encWorker) searchB(out *finds, skip *choice) {
 	var eight [4][3]int32 // cost of each list
 	for b := range 4 {
 		p := part{b & 1, b >> 1, 1, 1}
+		x.whole = 0
 		var v [2]mv
 		sum := x.price(5)
 		for l := range 2 {
@@ -406,7 +427,7 @@ func (x *encWorker) searchB(out *finds, skip *choice) {
 			c.lists[b] = pick
 		}
 	}
-	if total > one+one>>3 {
+	if total > x.margin(one) {
 		return
 	}
 	if c.direct != 15 {
@@ -421,6 +442,7 @@ func (x *encWorker) searchB(out *finds, skip *choice) {
 			if shape == shape8x16 {
 				p, b, other = part{i, 0, 1, 2}, i, i+2
 			}
+			x.whole = 0
 			x.shape = shape
 			var v [2]mv
 			var cost [3]int32

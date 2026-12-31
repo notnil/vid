@@ -28,7 +28,7 @@ type recon[T sample] struct {
 }
 
 func (c *recon[T]) start(p *picture) {
-	c.p, c.stride = planes[T](p), p.stride
+	c.p, c.stride = *planes[T](p), p.stride
 	c.depth = p.sps.depth
 	c.top = [2]int32{1<<c.depth[0] - 1, 1<<c.depth[1] - 1}
 	c.cw, c.ch = chromaSize(p.sps)
@@ -742,7 +742,7 @@ func predict8[T sample](dst []T, stride int, e *[25]int32, mode int, left, up bo
 func (c *recon[T]) conceal(w *worker, from *picture) {
 	var src [3][]T
 	if from != nil {
-		src = planes[T](from)
+		src = *planes[T](from)
 	}
 	for p := range 3 {
 		bw, bh := 16, 16

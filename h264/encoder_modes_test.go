@@ -68,10 +68,10 @@ func TestEncodeSame(t *testing.T) {
 		EncoderOptions
 		want string
 	}{
-		{EncoderOptions{Effort: 1}, "055922bc0f1a7894"},
-		{EncoderOptions{Effort: 5}, "3cb32543025054c1"},
+		{EncoderOptions{Effort: 1}, "3eb3393f210d01c5"},
+		{EncoderOptions{Effort: 5}, "0690f2de6f2f719a"},
 		{EncoderOptions{Effort: 8, Quality: 14}, "aed3d913e3107c57"},
-		{EncoderOptions{Effort: 4, Bitrate: 300_000, RateNum: 25, RateDen: 1}, "83c96ce8b3bd63a4"},
+		{EncoderOptions{Effort: 4, Bitrate: 300_000, RateNum: 25, RateDen: 1}, "b094c6afb7b8c4d5"},
 	} {
 		// Go may fuse multiplications and additions on other processors, which
 		// changes some decisions.

@@ -91,34 +91,34 @@ The output does not depend on the number of CPUs.
 packages and with FFmpeg, x264, x265, vpxenc, aomenc and SVT-AV1, which are C and
 assembly. In short:
 
-Decoding H.264 is 1.8 to 2.8 times as fast as in the fastest of the other
-packages. FFmpeg is 1.6 to 2.0 times as fast as this one on one CPU, and up to
-1.5 times on four.
+Decoding H.264 is 1.9 to 3.0 times as fast as in the fastest of the other
+packages. FFmpeg is 1.6 to 1.8 times as fast as this one on one CPU, and 0.8 to
+1.3 times on four.
 
-The H.264 encoder at its default effort is 8 to 9 times as fast as go.264, the
-other pure Go encoder, on one CPU and 21 to 26 times on four, with smaller files.
-Against x264 with the preset medium, its files are 2% smaller to 6% larger at
-equal PSNR and up to 9% larger at equal SSIM, and it takes 1.2 to 2.1 times as
+The H.264 encoder at its default effort is 10 times as fast as go.264, the
+other pure Go encoder, on one CPU and 24 to 33 times on four, with smaller files.
+Against x264 with the preset medium, its files are 2% smaller to 7% larger at
+equal PSNR and up to 9% larger at equal SSIM, and it takes 1.0 to 1.7 times as
 long.
 
 Decoding H.265 is 3 to 6 times as fast as in gen2brain/h265. It is about as fast
-as in FFmpeg: 10% slower to 6% faster on one CPU, and up to 1.5 times as fast on
-four.
+as in FFmpeg on one CPU, at most 15% slower, and 1.1 to 1.5 times as fast on four.
 
 The H.265 encoder at its default effort makes files that are 1% smaller to 16%
 larger than those of x265 with the preset medium at equal PSNR, and 6% smaller to
-12% larger at equal SSIM. It runs at 0.4 to 0.7 times the speed of x265. The other
+13% larger at equal SSIM. It runs at 0.4 to 0.7 times the speed of x265. The other
 pure Go encoder, gen2brain/h265, has key frames only, so its files are several
 times as large on most video. With key frames only here as well, this one is
 about 5 times as fast on one CPU; its files are up to 14% larger at equal PSNR and
 13% to 16% smaller at equal SSIM.
 
 Decoding VP8 is 9% to 15% faster than in gen2brain/vpx, which has assembly for it,
-on one CPU, and 2% to 12% faster on four. FFmpeg is 1.1 to 1.3 times as fast on
-one CPU, and no faster on four.
-Decoding VP9 is 1.5 to 1.7 times as fast as in that package on one CPU, and 2.2 to
-3 times on four. At 10 bits it is 3 to 4 times as fast as in the other packages.
-FFmpeg is 1.2 to 1.6 times as fast on one CPU, and 0.6 to 1.1 times on four.
+on one CPU, and up to 16% faster on four. FFmpeg is 1.1 to 1.3 times as fast on
+one CPU, and 0.8 to 0.9 times on four.
+Decoding VP9 is 1.6 to 2.2 times as fast as in that package on one CPU, and 2.5 to
+3 times on four. At 10 bits it is 3 to 5 times as fast as in the other packages.
+FFmpeg is 1.2 times as fast on one CPU and 1.6 times at 10 bits, but only 0.6 to
+0.9 times on four.
 
 The VP8 encoder at its default effort makes files that are up to 17% smaller than
 those of vpxenc with cpu-used 1 at equal PSNR, and 28% smaller to 5% larger at
@@ -130,9 +130,9 @@ larger at equal SSIM. It runs at 1.7 to 2.2 times the speed of vpxenc on one
 CPU. The other encoder in Go, thesyncim/govpx, needs 1.5 times to several times
 the bits.
 
-Decoding AV1 is 1.2 times as fast as in gen2brain/gav1d on one CPU, and 1.5 to 2.5
+Decoding AV1 is 1.3 times as fast as in gen2brain/gav1d on one CPU, and 1.6 to 2.9
 times on four. At 10 bits it is 2 to 4 times as fast. FFmpeg, with dav1d, is 1.7 to
-2.0 times as fast on one CPU, and 1.2 to 1.4 times on four.
+2.5 times as fast on one CPU, and 1.0 to 1.5 times on four.
 
 The AV1 encoder at its default effort makes files that are 1% to 21% larger than
 those of aomenc with cpu-used 6 at equal PSNR, and 14% smaller to 9% larger at
