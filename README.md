@@ -15,6 +15,7 @@ dependencies outside the standard library.
 | `av1` | all profiles: 8 to 12 bits, all chroma formats, film grain, scaled references | main profile: 4:2:0, 8 bits | large scale tiles, a choice of the operating point of scalable streams |
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
 | `webm` | WebM and Matroska | WebM and Matroska, also to a stream | encryption, compressed tracks |
+| `hls` | | HTTP Live Streaming: on demand and live, several qualities, separate audio | reading, low-latency HLS, encryption, subtitles, segments in transport streams |
 | `ivf` | the format of codec test streams | the same | |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
 
@@ -90,6 +91,29 @@ played while it is written, or that cannot seek.
 
 The output does not depend on the number of CPUs.
 
+## Stream
+
+Package `hls` splits video into the segments and playlists of HTTP Live Streaming. Each stream is
+a track: the same video in several sizes, for players to choose from, and audio.
+
+```go
+w, err := hls.NewWriter(hls.Dir("out"), nil,
+	hls.Track{Name: "720p", Stream: large.Stream()},
+	hls.Track{Name: "360p", Stream: small.Stream()},
+	hls.Track{Name: "english", Stream: audio, Language: "en"})
+```
+
+Write the packets of the encoders to it, or those of a file, as in this
+[example](hls/example_test.go). Then `http.Handle("/", hls.Handler(os.DirFS("out")))` serves it, and
+`/main.m3u8` is what to play: in Safari as it is, and elsewhere with
+[hls.js](https://github.com/video-dev/hls.js).
+
+For live video, set `Live` in `hls.Options`. With a `Window` as well, old segments are deleted, and
+`hls.Memory` keeps the files in memory and serves them.
+
+Segments start with key frames. Set `Key` in the frame at the start of each segment,
+such as every six seconds, in all encoders. Scaling the frames is up to you for now.
+
 ## Speed
 
 [BENCHMARKS.md](BENCHMARKS.md) compares the codecs with the other pure Go
@@ -163,6 +187,8 @@ to 1.9 times as fast on four.
   same pictures as in libdav1d.
 - FFmpeg decodes what the encoders write to exactly the pictures that this
   library's decoders make of it.
+- FFmpeg plays the output of `hls`. So does hls.js in Chromium, with changes between two sizes: H.264
+  with AAC on demand and live, and VP9 and AV1 with Opus on demand.
 - Every decoder and demuxer is fuzzed, and so are the encoders.
 
 To run the conformance tests, set `H264_STREAMS` to a copy of
