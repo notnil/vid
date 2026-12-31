@@ -15,7 +15,8 @@ dependencies outside the standard library.
 | `av1` | all profiles: 8 to 12 bits, all chroma formats, film grain, scaled references | main profile: 4:2:0, 8 bits | large scale tiles, a choice of the operating point of scalable streams |
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
 | `webm` | WebM and Matroska | WebM and Matroska, also to a stream | encryption, compressed tracks |
-| `hls` | | HTTP Live Streaming: on demand and live, several qualities, separate audio | reading, low-latency HLS, encryption, subtitles, segments in transport streams |
+| `mpegts` | H.264, H.265, AAC and MP3 in transport streams, also `.m2ts` | | other codecs, encryption, all but the first program |
+| `hls` | on demand and live; transport streams, fragmented MP4, raw audio; AES-128 | on demand and live, several qualities, separate audio, fragmented MP4 | changing the quality while reading, low-latency HLS, SAMPLE-AES, subtitles |
 | `ivf` | the format of codec test streams | the same | |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
 
@@ -114,6 +115,13 @@ For live video, set `Live` in `hls.Options`. With a `Window` as well, old segmen
 Segments start with key frames. Set `Key` in the frame at the start of each segment,
 such as every six seconds, in all encoders.
 
+`hls.Open` reads a stream, from the web or from files, live or not. It is a `vid.Demuxer`, so its
+packets can go to a decoder, or to an MP4 file as they are:
+
+```go
+r, err := hls.Open(ctx, "https://example.com/main.m3u8", nil)
+```
+
 Package `scale` makes the frames for the smaller sizes:
 
 ```go
@@ -203,6 +211,8 @@ which also converts to RGB. FFmpeg's swscale is 1.3 times as fast on one CPU and
   with AAC on demand and live, and VP9 and AV1 with Opus on demand.
 - What `scale` makes with the Lanczos filter differs from the output of FFmpeg's swscale by rounding
   only, with a PSNR of 70 dB.
+- `hls` reads streams that FFmpeg makes, with all frames and none damaged: transport streams, also
+  encrypted or cut inside of frames, byte ranges, fragmented MP4 and separate audio.
 - Every decoder and demuxer is fuzzed, and so are the encoders.
 
 To run the conformance tests, set `H264_STREAMS` to a copy of

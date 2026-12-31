@@ -1,6 +1,9 @@
-// Package hls writes video for HTTP Live Streaming, which browsers, phones and
-// televisions play from any web server. It splits streams into short files,
-// the segments, and writes the playlists that list them.
+// Package hls writes and reads HTTP Live Streaming, which browsers, phones and
+// televisions play from any web server. Streams are split into short files, the
+// segments, and playlists list them.
+//
+// Open reads a presentation from the web or from a directory. The rest of this
+// text is about writing.
 //
 // Each stream becomes a Track with a playlist of its own. Tracks with the same
 // video in several sizes or bitrates let the player choose what its connection
