@@ -349,47 +349,7 @@ func (x *Writer) flush() error {
 	}
 	if len(x.data) > 0 {
 		x.number++
-		var patches []int
-		start := len(b)
-		b.box("moof", func() {
-			b.box("mfhd", func() { b.u32(0, x.number) })
-			for i, o := range x.streams {
-				if len(o.samples) == 0 {
-					continue
-				}
-				b.box("traf", func() {
-					b.box("tfhd", func() { b.u32(0x20000, uint32(i+1)) })
-					b.box("tfdt", func() { b.u32(1 << 24); b.u64(uint64(o.samples[0].dts - o.base)) })
-					for s := o.samples; len(s) > 0; {
-						// Samples that follow each other share a box.
-						n := 1
-						for n < len(s) && s[n].at == s[n-1].at+s[n-1].size {
-							n++
-						}
-						b.box("trun", func() {
-							b.u32(1<<24|0xF01, uint32(n))
-							patches = append(patches, len(b))
-							b.u32(uint32(s[0].at))
-							for _, v := range s[:n] {
-								flags := uint32(0x1010000)
-								if v.key {
-									flags = 0x2000000
-								}
-								b.u32(uint32(v.dur), uint32(v.size), flags, uint32(v.offset))
-							}
-						})
-						s = s[n:]
-					}
-				})
-				o.samples = o.samples[:0]
-			}
-		})
-		for _, at := range patches {
-			v := binary.BigEndian.Uint32(b[at:])
-			binary.BigEndian.PutUint32(b[at:], v+uint32(len(b)-start+8))
-		}
-		b.u32(uint32(len(x.data) + 8))
-		b = append(b, "mdat"...)
+		b.fragment(x.streams, x.number, len(x.data))
 	}
 	if err := x.write(b); err != nil {
 		return err
@@ -397,6 +357,52 @@ func (x *Writer) flush() error {
 	err := x.write(x.data)
 	x.data = x.data[:0]
 	return err
+}
+
+// fragment writes the index of the samples that are collected in the streams,
+// and the start of the box for their data, which has size bytes.
+func (b *boxes) fragment(streams []*output, number uint32, size int) {
+	var patches []int
+	start := len(*b)
+	b.box("moof", func() {
+		b.box("mfhd", func() { b.u32(0, number) })
+		for i, o := range streams {
+			if len(o.samples) == 0 {
+				continue
+			}
+			b.box("traf", func() {
+				b.box("tfhd", func() { b.u32(0x20000, uint32(i+1)) })
+				b.box("tfdt", func() { b.u32(1 << 24); b.u64(uint64(o.samples[0].dts - o.base)) })
+				for s := o.samples; len(s) > 0; {
+					// Samples that follow each other share a box.
+					n := 1
+					for n < len(s) && s[n].at == s[n-1].at+s[n-1].size {
+						n++
+					}
+					b.box("trun", func() {
+						b.u32(1<<24|0xF01, uint32(n))
+						patches = append(patches, len(*b))
+						b.u32(uint32(s[0].at))
+						for _, v := range s[:n] {
+							flags := uint32(0x1010000)
+							if v.key {
+								flags = 0x2000000
+							}
+							b.u32(uint32(v.dur), uint32(v.size), flags, uint32(v.offset))
+						}
+					})
+					s = s[n:]
+				}
+			})
+			o.samples = o.samples[:0]
+		}
+	})
+	for _, at := range patches {
+		v := binary.BigEndian.Uint32((*b)[at:])
+		binary.BigEndian.PutUint32((*b)[at:], v+uint32(len(*b)-start+8))
+	}
+	b.u32(uint32(size + 8))
+	b.text("mdat")
 }
 
 // boxes is a buffer that boxes are appended to.

@@ -374,3 +374,76 @@ func FuzzRead(f *testing.F) {
 		}
 	})
 }
+
+func TestSegmenter(t *testing.T) {
+	data, _ := os.ReadFile("testdata/index.mp4")
+	r, list := readAll(t, data)
+	s, err := NewSegmenter(r.Streams()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var packets []vid.Packet
+	for _, p := range list {
+		p.Data = []byte(p.data)
+		p.PTS, p.DTS = p.PTS+time.Hour, p.DTS+time.Hour
+		packets = append(packets, p.Packet)
+	}
+	// Each segment must play after the header alone, at the right time.
+	for _, part := range [][]vid.Packet{packets[:30], packets[30:]} {
+		b, err := s.Segment(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, got := readAll(t, append(s.Header(), b...))
+		if len(got) != len(part) {
+			t.Fatalf("%d packets, want %d", len(got), len(part))
+		}
+		var at [2][]packet
+		for _, p := range got {
+			at[p.Stream] = append(at[p.Stream], p)
+		}
+		for _, w := range part {
+			g := at[w.Stream][0]
+			at[w.Stream] = at[w.Stream][1:]
+			if (g.PTS-w.PTS).Abs() > 20*time.Microsecond || (g.DTS-w.DTS).Abs() > 20*time.Microsecond || g.data != string(w.Data) || g.Key != w.Key {
+				t.Fatalf("packet at %v %v, want %v %v", g.PTS, g.DTS, w.PTS, w.DTS)
+			}
+		}
+	}
+	for _, bad := range [][]vid.Packet{
+		nil, {{Stream: 2}}, {{DTS: -1e9}}, {{DTS: 1e9}}, {{Duration: -1e9}},
+		{{DTS: 2e9, PTS: 2e9}, {DTS: 1e9, PTS: 1e9}}, {{}, {DTS: 100 * time.Hour, PTS: 100 * time.Hour}},
+	} {
+		if _, err := s.Segment(bad); err == nil {
+			t.Errorf("no error for %+v", bad)
+		}
+	}
+}
+
+func TestCodecString(t *testing.T) {
+	for _, c := range []struct {
+		codec  vid.Codec
+		config []byte
+		want   string
+	}{
+		{vid.H264, []byte{1, 0x64, 0, 0x28}, "avc1.640028"},
+		{vid.H265, []byte{1, 1, 0x60, 0, 0, 0, 0x90, 0, 0, 0, 0, 0, 93}, "hvc1.1.6.L93.90"},
+		{vid.H265, []byte{1, 0x22, 0x20, 0, 0, 0, 0xB0, 0, 0, 0, 0, 0, 150}, "hvc1.2.4.H150.B0"},
+		{vid.H265, []byte{1, 0x44, 0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0, 120}, "hvc1.A4.10.L120"},
+		{vid.VP9, []byte{0, 31, 0x82, 2, 2, 2, 0, 0}, "vp09.00.31.08"},
+		{vid.VP9, []byte{2, 51, 0xA2, 9, 16, 9, 0, 0}, "vp09.02.51.10.01.09.16.09.00"},
+		{vid.AV1, []byte{0x81, 8, 0x0C, 0}, "av01.0.08M.08"},
+		{vid.AV1, []byte{0x81, 0x2D, 0xEC, 0}, "av01.1.13H.12"},
+		{vid.AAC, []byte{0x11, 0x90}, "mp4a.40.2"},
+		{vid.AAC, []byte{0xF9, 0x40}, "mp4a.40.42"},
+		{vid.MP3, nil, "mp4a.40.34"},
+		{vid.Opus, []byte{0}, "opus"},
+		{vid.H264, []byte{1}, ""},
+		{"theora", []byte{1, 2, 3, 4}, ""},
+	} {
+		got, err := CodecString(vid.Stream{Codec: c.codec, Config: c.config})
+		if got != c.want || (err == nil) != (c.want != "") {
+			t.Errorf("%s %x: %q, %v, want %q", c.codec, c.config, got, err, c.want)
+		}
+	}
+}
