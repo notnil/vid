@@ -16,7 +16,7 @@ dependencies outside the standard library.
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
 | `webm` | WebM and Matroska | WebM and Matroska, also to a stream | encryption, compressed tracks |
 | `mpegts` | H.264, H.265, AAC and MP3 in transport streams, also `.m2ts` | | other codecs, encryption, all but the first program |
-| `hls` | on demand and live; transport streams, fragmented MP4, raw audio; AES-128 | on demand and live, several qualities, separate audio, fragmented MP4, also for MPEG-DASH | changing the quality while reading, low-latency HLS, SAMPLE-AES, subtitles |
+| `hls` | on demand and live; transport streams, fragmented MP4, raw audio; AES-128 | on demand, live and low-latency, several qualities, separate audio, fragmented MP4, also for MPEG-DASH | changing the quality while reading, low-latency HLS as a reader, SAMPLE-AES, subtitles |
 | `ivf` | the format of codec test streams | the same | |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
 
@@ -111,6 +111,9 @@ Write the packets of the encoders to it, or those of a file, as in this
 
 For live video, set `Live` in `hls.Options`. With a `Window` as well, old segments are deleted, and
 `hls.Memory` keeps the files in memory and serves them.
+
+Viewers are then about three segments behind. With `PartLength`, such as 200 ms, it is low-latency HLS:
+segments are sent in parts, and `hls.Memory` holds the requests of players until the next part exists.
 
 Set `DASH` to also write `/main.mpd`, for players of MPEG-DASH such as
 [dash.js](https://github.com/Dash-Industry-Forum/dash.js) and
@@ -213,6 +216,8 @@ which also converts to RGB. FFmpeg's swscale is 1.3 times as fast on one CPU and
   library's decoders make of it.
 - FFmpeg plays the output of `hls`. So does hls.js in Chromium, with changes between two sizes: H.264
   with AAC on demand and live, and VP9 and AV1 with Opus on demand.
+- With segments of 2 s, live video in hls.js on the same machine is about 6 s behind the source,
+  and about 1.1 s with parts of 200 ms. Shaka Player and FFmpeg play that stream too.
 - FFmpeg reads the output for MPEG-DASH, and dash.js and Shaka Player play it in Chromium: H.264 with
   AAC, on demand and live.
 - What `scale` makes with the Lanczos filter differs from the output of FFmpeg's swscale by rounding

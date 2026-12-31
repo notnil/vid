@@ -11,10 +11,24 @@ import (
 // seconds rounds as players do to compare a segment with the target duration.
 func seconds(d time.Duration) int { return int((d + time.Second/2) / time.Second) }
 
-// playlist returns the playlist of a track.
-func (x *Writer) playlist(t *track, ended bool) []byte {
+// publish writes the playlist of a track.
+func (x *Writer) publish(t *track, ended bool) error {
+	name := t.Name + "/" + playlistFile
+	if x.o.PartLength > 0 {
+		return x.publishParts(t, name, ended)
+	}
+	return x.files.Put(name, x.playlist(t, 0, ended))
+}
+
+// playlist returns the playlist of a track, without the first segments if the
+// player knows them.
+func (x *Writer) playlist(t *track, skip int, ended bool) []byte {
 	var b bytes.Buffer
-	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n")
+	version := 7
+	if skip > 0 {
+		version = 9
+	}
+	fmt.Fprintf(&b, "#EXTM3U\n#EXT-X-VERSION:%d\n", version)
 	fmt.Fprintf(&b, "#EXT-X-TARGETDURATION:%d\n", x.target)
 	fmt.Fprintf(&b, "#EXT-X-MEDIA-SEQUENCE:%d\n", t.first)
 	if !x.o.Live {
@@ -23,15 +37,28 @@ func (x *Writer) playlist(t *track, ended bool) []byte {
 		b.WriteString("#EXT-X-PLAYLIST-TYPE:EVENT\n")
 	}
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
-	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", headerFile)
-	for _, s := range t.segments {
+	low := x.o.PartLength > 0
+	if low {
+		x.control(&b, t)
+	}
+	if skip > 0 {
+		fmt.Fprintf(&b, "#EXT-X-SKIP:SKIPPED-SEGMENTS=%d\n", skip)
+	} else {
+		fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", headerFile)
+	}
+	for _, s := range t.segments[skip:] {
 		if x.timed {
-			fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n", x.o.Start.Add(s.start).Format("2006-01-02T15:04:05.000Z07:00"))
+			fmt.Fprintf(&b, "#EXT-X-PROGRAM-DATE-TIME:%s\n", x.date(s.start))
+		}
+		if low {
+			x.listParts(&b, t, s.number)
 		}
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n%d.m4s\n", s.length.Seconds(), s.number)
 	}
 	if ended {
 		b.WriteString("#EXT-X-ENDLIST\n")
+	} else if low {
+		x.listEdge(&b, t)
 	}
 	return b.Bytes()
 }
@@ -194,4 +221,9 @@ func (t *track) bandwidth() float64 {
 		peak = t.average() // shorter than half of a segment
 	}
 	return max(peak, float64(t.Bandwidth))
+}
+
+// date returns the time of day at a PTS.
+func (x *Writer) date(at time.Duration) string {
+	return x.o.Start.Add(at).Format("2006-01-02T15:04:05.000Z07:00")
 }
