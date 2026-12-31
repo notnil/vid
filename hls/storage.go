@@ -110,6 +110,9 @@ func setHeaders(w http.ResponseWriter, name string) {
 	case ".m3u8":
 		w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 		w.Header().Set("Cache-Control", "no-cache")
+	case ".mpd":
+		w.Header().Set("Content-Type", "application/dash+xml")
+		w.Header().Set("Cache-Control", "no-cache")
 	case ".mp4", ".m4s":
 		w.Header().Set("Content-Type", "video/mp4")
 	}

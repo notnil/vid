@@ -18,7 +18,8 @@
 // Packet.Stream, and give the player the address of the file main.m3u8.
 //
 // The segments are fragmented MP4 files, for version 7 of the protocol.
-// Browsers without HLS of their own play it with a script such as hls.js.
+// Browsers without HLS of their own play it with a script such as hls.js. With
+// Options.DASH, there is also a file for players of MPEG-DASH.
 //
 // # Key frames
 //
@@ -76,6 +77,10 @@ type Options struct {
 	// time of day of each segment. For live video, the default is such that
 	// the first packet is from when it was written.
 	Start time.Time
+
+	// DASH also writes the file main.mpd, for players of MPEG-DASH. It lists the
+	// same segments.
+	DASH bool
 }
 
 // Track is a stream of a presentation.
@@ -152,6 +157,7 @@ type track struct {
 	seg     *mp4.Segmenter
 	started bool
 	last    time.Duration // DTS of the last packet
+	origin  time.Duration // PTS of the first one
 
 	queue []vid.Packet // of the current segment, and what comes after it
 	seen  int          // packets of the queue that do not start a segment
@@ -305,7 +311,10 @@ func (x *Writer) Write(p vid.Packet) error {
 			x.o.Start, x.timed = time.Now().Add(-p.PTS), true
 		}
 	}
-	t.started, t.last = true, p.DTS
+	if !t.started {
+		t.started, t.origin = true, p.PTS
+	}
+	t.last = p.DTS
 	p.Stream = 0
 	p.Data = bytes.Clone(p.Data)
 	t.queue = append(t.queue, p)
@@ -428,7 +437,7 @@ func (x *Writer) finish(t *track, n int) error {
 			return nil // a player could not start yet
 		}
 	}
-	return x.writeMain(false)
+	return x.writeLists(false)
 }
 
 func (t *track) file(s segment) string { return fmt.Sprintf("%s/%d.m4s", t.Name, s.number) }
@@ -505,5 +514,13 @@ func (x *Writer) end() error {
 			}
 		}
 	}
-	return x.writeMain(true)
+	return x.writeLists(true)
+}
+
+// writeLists writes the files that list the tracks.
+func (x *Writer) writeLists(ended bool) error {
+	if err := x.writeMain(ended); err != nil || !x.o.DASH {
+		return err
+	}
+	return x.writeManifest(ended)
 }
