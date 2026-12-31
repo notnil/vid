@@ -112,7 +112,15 @@ For live video, set `Live` in `hls.Options`. With a `Window` as well, old segmen
 `hls.Memory` keeps the files in memory and serves them.
 
 Segments start with key frames. Set `Key` in the frame at the start of each segment,
-such as every six seconds, in all encoders. Scaling the frames is up to you for now.
+such as every six seconds, in all encoders.
+
+Package `scale` makes the frames for the smaller sizes:
+
+```go
+w, h := scale.Fit(1920, 1080, 640, 360) // keeps the proportions
+s, err := scale.New(scale.Options{Width: w, Height: h})
+small, err := s.Scale(frame)
+```
 
 ## Speed
 
@@ -173,6 +181,10 @@ well, files are 4% to 12% smaller than its files at equal PSNR and 9% to 20%
 smaller at equal SSIM. It takes 1.6 to 2.1 times as long as gav1d on one CPU, and is 1.3
 to 1.9 times as fast on four.
 
+Scaling a frame from 1080 to 540 lines with the bicubic filter takes 1.2 ms on one CPU and 0.9 ms on
+four. That is about 20 times as fast as in nfnt/resize and 70 times as fast as in x/image/draw,
+which also converts to RGB. FFmpeg's swscale is 1.3 times as fast on one CPU and 1.6 times on four.
+
 ## Tests
 
 - The decoder's output is identical to FFmpeg's for 225 of the 230 conformance
@@ -189,6 +201,8 @@ to 1.9 times as fast on four.
   library's decoders make of it.
 - FFmpeg plays the output of `hls`. So does hls.js in Chromium, with changes between two sizes: H.264
   with AAC on demand and live, and VP9 and AV1 with Opus on demand.
+- What `scale` makes with the Lanczos filter differs from the output of FFmpeg's swscale by rounding
+  only, with a PSNR of 70 dB.
 - Every decoder and demuxer is fuzzed, and so are the encoders.
 
 To run the conformance tests, set `H264_STREAMS` to a copy of
