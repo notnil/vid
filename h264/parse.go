@@ -205,6 +205,9 @@ func (w *worker) decodeSlice(s *slice) bool {
 				}
 			}
 			if end {
+				if i < step-1 {
+					return false // the other half of the pair is missing
+				}
 				w.reach(addr + 1)
 				return true
 			}

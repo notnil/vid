@@ -5,6 +5,7 @@ package vp9
 import (
 	"encoding/binary"
 	"simd/archsimd"
+	"unsafe"
 )
 
 var hasAVX2 = archsimd.X86.AVX2()
@@ -36,9 +37,15 @@ func laneMask(m ...int8) (t [32]int8) {
 
 func mask(p *[32]int8) archsimd.Int8x32 { return archsimd.LoadInt8x32Array(p) }
 
-func bytesAt(p []uint8, o int) *[16]uint8 { return (*[16]uint8)(p[o:]) }
+func bytesAt(p []uint8, o int) *[16]uint8 {
+	_ = p[o+15]
+	return (*[16]uint8)(unsafe.Pointer(&p[o]))
+}
 
-func wideAt(p []uint8, o int) *[32]uint8 { return (*[32]uint8)(p[o:]) }
+func wideAt(p []uint8, o int) *[32]uint8 {
+	_ = p[o+31]
+	return (*[32]uint8)(unsafe.Pointer(&p[o]))
+}
 
 // widen loads 16 bytes as 16-bit lanes.
 func widen(p *[16]uint8) i16 {
@@ -89,23 +96,97 @@ func total(p01, p23, p45, p67 i16) i16 {
 	return p01.AddSaturated(p67).AddSaturated(p23.Min(p45)).AddSaturated(p23.Max(p45)).AddSaturated(splat(64)).ShiftAllRight(7)
 }
 
+// span returns a pointer to p[o] after a check that h lines of n samples from
+// there on are in the slice. A check for each line takes longer than the
+// arithmetic. Pointers past the end are not allowed even if nothing uses them,
+// so the callers add to the first one.
+func span[T sample](p []T, o, stride, n, h int) unsafe.Pointer {
+	_ = p[o+(h-1)*stride+n-1]
+	return unsafe.Pointer(&p[o])
+}
+
+func load16(p unsafe.Pointer, o int) i16 {
+	return archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, o))).ExtendToUint16().BitsToInt16()
+}
+
+func load32(p unsafe.Pointer, o int) u8 {
+	return archsimd.LoadUint8x32Array((*[32]uint8)(unsafe.Add(p, o)))
+}
+
+func join16(p unsafe.Pointer, a, b int) u8 {
+	return u8{}.SetLo(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, a)))).SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, b))))
+}
+
+var (
+	from0 = laneMask(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8)
+	from2 = laneMask(2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10)
+	from4 = laneMask(4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12)
+	from6 = laneMask(6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14)
+)
+
+// put8 stores eight numbers from each half as bytes, limited to their range.
+func put8(d unsafe.Pointer, a, b int, v i16) {
+	var t [4]uint64
+	clampTo(v, splat(255)).AsUint8x32().PermuteOrZeroGrouped(mask(&packLo)).ReshapeToUint64s().StoreArray(&t)
+	*(*uint64)(unsafe.Add(d, a)), *(*uint64)(unsafe.Add(d, b)) = t[0], t[2]
+}
+
+// acrossBytes8 and downBytes8 are for blocks of up to eight columns. They have
+// a line in each half of a register.
+func acrossBytes8(dst []uint8, ds int, src []uint8, o, stride, h int, taps *[8]int16) {
+	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
+	m0, m2, m4, m6 := mask(&from0), mask(&from2), mask(&from4), mask(&from6)
+	s, d := span(src, o-3, stride, 16, h), span(dst, 0, ds, 8, h)
+	for y := 0; y < h; y += 2 {
+		next := min(y+1, h-1)
+		v := join16(s, y*stride, next*stride)
+		put8(d, y*ds, next*ds, total(v.PermuteOrZeroGrouped(m0).DotProductPairsSaturated(c01), v.PermuteOrZeroGrouped(m2).DotProductPairsSaturated(c23),
+			v.PermuteOrZeroGrouped(m4).DotProductPairsSaturated(c45), v.PermuteOrZeroGrouped(m6).DotProductPairsSaturated(c67)))
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
+func downBytes8(dst []uint8, ds int, src []uint8, o, stride, h int, taps *[8]int16) {
+	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
+	rows := (h + 1) &^ 1
+	s, d := span(src, o-3*stride, stride, 16, rows+7), span(dst, 0, ds, 8, rows)
+	// at has lines y and y+1 side by side, and y+1 and y+2.
+	at := func(y int) u8 {
+		a, b := join16(s, y*stride, (y+1)*stride), join16(s, (y+1)*stride, (y+2)*stride)
+		return a.ReshapeToUint64s().InterleaveLoGrouped(b.ReshapeToUint64s()).ReshapeToUint8s().PermuteOrZeroGrouped(mask(&pairs))
+	}
+	p0, p1, p2 := at(0), at(2), at(4)
+	for y := 0; y < h; y += 2 {
+		p3 := at(y + 6)
+		put8(d, y*ds, (y+1)*ds, total(p0.DotProductPairsSaturated(c01), p1.DotProductPairsSaturated(c23), p2.DotProductPairsSaturated(c45), p3.DotProductPairsSaturated(c67)))
+		p0, p1, p2 = p1, p2, p3
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
 // acrossBytes makes the even and the odd samples on their own, as then the
 // pairs that the multiplication wants are in place in memory.
 func acrossBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]int16, _ int32) {
+	if w <= 8 {
+		acrossBytes8(dst, ds, src, o, stride, h, taps)
+		return
+	}
 	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
 	top := splat(255)
-	o -= 3
+	n := (max(w, 16) + 15) &^ 15
+	if w > 16 {
+		n = (w + 31) &^ 31
+	}
+	s, d := span(src, o-3, stride, n+7, h), span(dst, 0, ds, n, h)
 	if w > 16 {
 		for y := range h {
-			s, d := src[o+y*stride:], dst[y*ds:]
 			for x := 0; x < w; x += 32 {
-				p := (*[32 + 7]uint8)(s[x:])
-				at := func(i int) u8 { return archsimd.LoadUint8x32Array((*[32]uint8)(p[i:])) }
-				a := total(at(0).DotProductPairsSaturated(c01), at(2).DotProductPairsSaturated(c23),
-					at(4).DotProductPairsSaturated(c45), at(6).DotProductPairsSaturated(c67))
-				b := total(at(1).DotProductPairsSaturated(c01), at(3).DotProductPairsSaturated(c23),
-					at(5).DotProductPairsSaturated(c45), at(7).DotProductPairsSaturated(c67))
-				clampTo(a, top).Or(clampTo(b, top).ShiftAllLeft(8)).AsUint8x32().StoreArray(wideAt(d, x))
+				i := y*stride + x
+				a := total(load32(s, i).DotProductPairsSaturated(c01), load32(s, i+2).DotProductPairsSaturated(c23),
+					load32(s, i+4).DotProductPairsSaturated(c45), load32(s, i+6).DotProductPairsSaturated(c67))
+				b := total(load32(s, i+1).DotProductPairsSaturated(c01), load32(s, i+3).DotProductPairsSaturated(c23),
+					load32(s, i+5).DotProductPairsSaturated(c45), load32(s, i+7).DotProductPairsSaturated(c67))
+				clampTo(a, top).Or(clampTo(b, top).ShiftAllLeft(8)).AsUint8x32().StoreArray((*[32]uint8)(unsafe.Add(d, y*ds+x)))
 			}
 		}
 		archsimd.ClearAVXUpperBits()
@@ -113,17 +194,14 @@ func acrossBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8
 	}
 	for y := 0; y < h; y += 2 {
 		next := min(y+1, h-1)
-		p, q := (*[16 + 7]uint8)(src[o+y*stride:]), (*[16 + 7]uint8)(src[o+next*stride:])
-		at := func(i int) u8 {
-			return u8{}.SetLo(archsimd.LoadUint8x16Array((*[16]uint8)(p[i:]))).SetHi(archsimd.LoadUint8x16Array((*[16]uint8)(q[i:])))
-		}
-		a := total(at(0).DotProductPairsSaturated(c01), at(2).DotProductPairsSaturated(c23),
-			at(4).DotProductPairsSaturated(c45), at(6).DotProductPairsSaturated(c67))
-		b := total(at(1).DotProductPairsSaturated(c01), at(3).DotProductPairsSaturated(c23),
-			at(5).DotProductPairsSaturated(c45), at(7).DotProductPairsSaturated(c67))
+		i, j := y*stride, next*stride
+		a := total(join16(s, i, j).DotProductPairsSaturated(c01), join16(s, i+2, j+2).DotProductPairsSaturated(c23),
+			join16(s, i+4, j+4).DotProductPairsSaturated(c45), join16(s, i+6, j+6).DotProductPairsSaturated(c67))
+		b := total(join16(s, i+1, j+1).DotProductPairsSaturated(c01), join16(s, i+3, j+3).DotProductPairsSaturated(c23),
+			join16(s, i+5, j+5).DotProductPairsSaturated(c45), join16(s, i+7, j+7).DotProductPairsSaturated(c67))
 		v := clampTo(a, top).Or(clampTo(b, top).ShiftAllLeft(8)).AsUint8x32()
-		v.GetLo().StoreArray(bytesAt(dst, y*ds))
-		v.GetHi().StoreArray(bytesAt(dst, next*ds))
+		v.GetLo().StoreArray((*[16]uint8)(unsafe.Add(d, y*ds)))
+		v.GetHi().StoreArray((*[16]uint8)(unsafe.Add(d, next*ds)))
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -131,11 +209,20 @@ func acrossBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8
 func weave(a, b i16) u8 { return a.Or(b.ShiftAllLeft(8)).AsUint8x32() }
 
 func downBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]int16, _ int32) {
+	if w <= 8 {
+		downBytes8(dst, ds, src, o, stride, h, taps)
+		return
+	}
 	c01, c23, c45, c67 := pairOf(taps[0], taps[1]), pairOf(taps[2], taps[3]), pairOf(taps[4], taps[5]), pairOf(taps[6], taps[7])
 	top := splat(255)
-	o -= 3 * stride
+	n := 16
+	if w > 16 {
+		n = (w + 31) &^ 31
+	}
+	rows := (h + 1) &^ 1
+	s, d := span(src, o-3*stride, stride, n, rows+7), span(dst, 0, ds, n, rows)
 	if w <= 16 {
-		row := func(y int) i16 { return widen(bytesAt(src, o+y*stride)) }
+		row := func(y int) i16 { return load16(s, y*stride) }
 		r1, r2, r3, r4, r5, r6 := row(1), row(2), row(3), row(4), row(5), row(6)
 		a0, a1, a2 := weave(row(0), r1), weave(r2, r3), weave(r4, r5)
 		b0, b1, b2 := weave(r1, r2), weave(r3, r4), weave(r5, r6)
@@ -144,7 +231,7 @@ func downBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]i
 			a3, b3 := weave(r6, r7), weave(r7, r8)
 			u := total(a0.DotProductPairsSaturated(c01), a1.DotProductPairsSaturated(c23), a2.DotProductPairsSaturated(c45), a3.DotProductPairsSaturated(c67))
 			v := total(b0.DotProductPairsSaturated(c01), b1.DotProductPairsSaturated(c23), b2.DotProductPairsSaturated(c45), b3.DotProductPairsSaturated(c67))
-			store2(clampTo(u, top), clampTo(v, top), bytesAt(dst, y*ds), bytesAt(dst, (y+1)*ds))
+			store2(clampTo(u, top), clampTo(v, top), (*[16]uint8)(unsafe.Add(d, y*ds)), (*[16]uint8)(unsafe.Add(d, (y+1)*ds)))
 			a0, a1, a2 = a1, a2, a3
 			b0, b1, b2 = b1, b2, b3
 			r6 = r8
@@ -154,7 +241,7 @@ func downBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]i
 	}
 	low := splat(255)
 	for x := 0; x < w; x += 32 {
-		row := func(y int) i16 { return archsimd.LoadUint8x32Array(wideAt(src, o+y*stride+x)).AsInt16x16() }
+		row := func(y int) i16 { return load32(s, y*stride+x).AsInt16x16() }
 		even := func(a, b i16) u8 { return a.And(low).Or(b.ShiftAllLeft(8)).AsUint8x32() }
 		odd := func(a, b i16) u8 {
 			return a.AsUint16x16().ShiftAllRight(8).AsInt16x16().Or(b.AndNot(low)).AsUint8x32()
@@ -173,9 +260,9 @@ func downBytes(dst []uint8, ds int, src []uint8, o, stride, w, h int, taps *[8]i
 		for y := 0; y < h; y += 2 {
 			r7, r8 := row(y+7), row(y+8)
 			a3, c3 := even(r6, r7), odd(r6, r7)
-			line(a0, a1, a2, a3, c0, c1, c2, c3, wideAt(dst, y*ds+x))
+			line(a0, a1, a2, a3, c0, c1, c2, c3, (*[32]uint8)(unsafe.Add(d, y*ds+x)))
 			b3, d3 := even(r7, r8), odd(r7, r8)
-			line(b0, b1, b2, b3, d0, d1, d2, d3, wideAt(dst, (y+1)*ds+x))
+			line(b0, b1, b2, b3, d0, d1, d2, d3, (*[32]uint8)(unsafe.Add(d, (y+1)*ds+x)))
 			a0, a1, a2 = a1, a2, a3
 			b0, b1, b2 = b1, b2, b3
 			c0, c1, c2 = c1, c2, c3

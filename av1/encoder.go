@@ -67,15 +67,15 @@ const (
 )
 
 var efforts = [10]tuning{
-	1: {strengths: 2, ahead: 17, span: 4, half: 1, quarter: 1, refs: 2, keep: 1, modes: 1, smallest: 1, settle: 1, usual: 0.9, margin: 1, rivals: 1.05, pairs: 1.5, few: 3},
-	2: {strengths: 3, ahead: 17, span: 6, half: 1, quarter: 1, refs: 3, keep: 1, modes: 1, splits: 1, settle: 1, usual: 0.7, margin: 1, rivals: 1.05, pairs: 1.5, few: 3},
-	3: {strengths: 4, ahead: 25, span: 8, half: 2, quarter: 1, refs: 3, keep: 1, modes: 1, splits: 1, types: 1, rect: 0.95, settle: 1, usual: 0.5, margin: 1, rivals: 1.05, pairs: 1.5, few: 3},
-	4: {strengths: 5, ahead: 30, span: 8, half: 2, quarter: 2, refs: 4, keep: 2, modes: 2, splits: 1, types: 1, rect: 0.95, settle: 0.5, usual: 0.4, margin: 1, rivals: 1.05, pairs: 1.5, few: 3},
-	5: {strengths: 6, ahead: 40, span: 8, half: 2, quarter: 2, refs: 4, keep: 2, modes: 2, angles: true, splits: 2, types: 2, rect: 1, settle: 0.25, usual: 0.2, filters: true, overlap: true, margin: 1, rivals: 1.05, pairs: 1.5, few: 3},
-	6: {strengths: 8, ahead: 40, span: 12, half: 2, quarter: 2, eighth: 1, refs: 5, keep: 2, modes: 3, angles: true, recursive: true, splits: 2, types: 2, rect: 1.05, settle: 0.25, filters: true, small: true, overlap: true, margin: 1.02, rivals: 1.1, pairs: 2, few: 1},
-	7: {strengths: 10, ahead: 50, span: 16, half: 2, quarter: 2, eighth: 2, refs: 7, keep: 3, modes: 4, angles: true, recursive: true, splits: 2, types: 2, rect: 2, filters: true, small: true, shapes: true, overlap: true, margin: 1.05, rivals: 1.15, pairs: 9},
-	8: {strengths: 12, ahead: 60, span: 16, half: 3, quarter: 3, eighth: 2, refs: 7, keep: 5, modes: 6, angles: true, recursive: true, splits: 2, types: 3, rect: 9, filters: true, small: true, shapes: true, overlap: true, margin: 1.05, rivals: 1.15, pairs: 9},
-	9: {strengths: 12, ahead: 60, span: 24, half: 4, quarter: 4, eighth: 3, refs: 7, keep: 8, modes: 10, angles: true, recursive: true, splits: 2, types: 3, rect: 9, filters: true, small: true, shapes: true, overlap: true, margin: 1.05, rivals: 1.15, pairs: 9},
+	1: {strengths: 2, ahead: 17, span: 4, half: 1, quarter: 1, refs: 2, keep: 1, modes: 1, smallest: 1, settle: 1, usual: 0.9, margin: 1, rivals: 1.05, pairs: 1.5, few: 3, narrow: 2},
+	2: {strengths: 3, ahead: 17, span: 6, half: 1, quarter: 1, refs: 3, keep: 1, modes: 1, splits: 1, settle: 1, usual: 0.7, margin: 1, rivals: 1.05, pairs: 1.5, few: 3, narrow: 2},
+	3: {strengths: 4, ahead: 25, span: 8, half: 2, quarter: 1, refs: 3, keep: 1, modes: 1, splits: 1, types: 1, rect: 0.95, settle: 1, usual: 0.5, margin: 1, rivals: 1.05, pairs: 1.5, few: 3, narrow: 2},
+	4: {strengths: 5, ahead: 30, span: 8, half: 2, quarter: 2, refs: 4, keep: 2, modes: 2, splits: 1, types: 1, rect: 0.95, settle: 0.5, usual: 0.4, margin: 1, rivals: 1.05, pairs: 1.5, few: 3, narrow: 2},
+	5: {strengths: 6, ahead: 40, span: 8, half: 2, quarter: 2, refs: 4, keep: 2, modes: 2, angles: true, splits: 2, types: 1, rect: 1, settle: 0.35, usual: 0.2, filters: true, overlap: true, margin: 1, rivals: 1.05, pairs: 1.5, few: 3, even: 1.4, narrow: 2},
+	6: {strengths: 8, ahead: 40, span: 12, half: 2, quarter: 2, eighth: 1, refs: 5, keep: 2, modes: 3, angles: true, recursive: true, splits: 2, types: 2, rect: 1.05, settle: 0.25, filters: true, small: true, overlap: true, margin: 1.02, rivals: 1.1, pairs: 2, few: 1, even: 1.15, narrow: 2},
+	7: {strengths: 10, ahead: 50, span: 16, half: 2, quarter: 2, eighth: 2, refs: 7, keep: 3, modes: 4, angles: true, recursive: true, splits: 2, types: 2, rect: 2, filters: true, small: true, shapes: true, overlap: true, margin: 1.05, rivals: 1.15, pairs: 9, narrow: 9},
+	8: {strengths: 12, ahead: 60, span: 16, half: 3, quarter: 3, eighth: 2, refs: 7, keep: 5, modes: 6, angles: true, recursive: true, splits: 2, types: 3, rect: 9, filters: true, small: true, shapes: true, overlap: true, margin: 1.05, rivals: 1.15, pairs: 9, narrow: 9},
+	9: {strengths: 12, ahead: 60, span: 24, half: 4, quarter: 4, eighth: 3, refs: 7, keep: 8, modes: 10, angles: true, recursive: true, splits: 2, types: 3, rect: 9, filters: true, small: true, shapes: true, overlap: true, margin: 1.05, rivals: 1.15, pairs: 9, narrow: 9},
 }
 
 // Encoder is an AV1 encoder for 8 bits and 4:2:0 subsampling. It implements

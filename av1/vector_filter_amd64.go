@@ -142,25 +142,27 @@ func filterRowsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
 	reach := reachOf(taps)
 	keep := max(reach-1, 2)
 	var v [14]i16
+	p := span(pix, o-reach*st, st, (n+15)&^15, 2*reach)
+	o = reach * st
 	for ; n >= 16; n -= 16 {
 		for i := -reach; i < reach; i++ {
-			v[7+i] = load(pix, o+i*st)
+			v[7+i] = loadAt[T](p, o+i*st)
 		}
 		edgeLanes(&v, taps, l)
 		for i := -keep; i < keep; i += 2 {
-			store2(pix, o+i*st, o+(i+1)*st, v[7+i], v[8+i])
+			store2At[T](p, o+i*st, o+(i+1)*st, v[7+i], v[8+i])
 		}
 		o += 16
 	}
 	if n > 0 {
 		// The other lanes hold samples that must stay as they are.
 		for i := -reach; i < reach; i++ {
-			v[7+i] = load(pix, o+i*st)
+			v[7+i] = loadAt[T](p, o+i*st)
 		}
 		edgeLanes(&v, taps, l)
 		only := words(&firstOnly[n>>2&3])
 		for i := -keep; i < keep; i += 2 {
-			store2(pix, o+i*st, o+(i+1)*st, choose(only, v[7+i], load(pix, o+i*st)), choose(only, v[8+i], load(pix, o+(i+1)*st)))
+			store2At[T](p, o+i*st, o+(i+1)*st, choose(only, v[7+i], loadAt[T](p, o+i*st)), choose(only, v[8+i], loadAt[T](p, o+(i+1)*st)))
 		}
 	}
 	archsimd.ClearAVXUpperBits()
@@ -190,7 +192,7 @@ func filterColsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
 // fewer lines, some are loaded more than once.
 func colsNear[T sample](pix []T, o, st, n, taps int, l *limits) {
 	var v [14]i16
-	o -= 4
+	s := span(pix, o-4, st, 8, n)
 	far, k := 0, 7
 	switch n {
 	case 16:
@@ -198,11 +200,11 @@ func colsNear[T sample](pix []T, o, st, n, taps int, l *limits) {
 	case 4:
 		k = 3
 	}
-	at := func(i int) i16 { p := o + i&k*st; return load8x2(pix, p, p+far) }
+	at := func(i int) i16 { p := i & k * st; return load8x2At[T](s, p, p+far) }
 	v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10] = turn8x8(at(0), at(1), at(2), at(3), at(4), at(5), at(6), at(7))
 	edgeLanes(&v, taps, l)
 	a, b, c, d, e, f, g, h := turn8x8(v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10])
-	out := func(i int, v i16) { store8x2(pix, o+i*st, o+i*st+far, v) }
+	out := func(i int, v i16) { store8x2At[T](s, i*st, i*st+far, v) }
 	out(0, a)
 	out(1, b)
 	out(2, c)
@@ -219,7 +221,7 @@ func colsNear[T sample](pix []T, o, st, n, taps int, l *limits) {
 func colsFar[T sample](pix []T, o, st, n, taps int, l *limits) {
 	var v [14]i16
 	var a, b [8]i16
-	o -= 8
+	s := span(pix, o-8, st, 16, n)
 	far, k := 0, 7
 	switch n {
 	case 16:
@@ -228,9 +230,9 @@ func colsFar[T sample](pix []T, o, st, n, taps int, l *limits) {
 		k = 3
 	}
 	for i := range 8 {
-		p := o + i&k*st
-		a[i] = load(pix, p)
-		b[i] = load(pix, p+far)
+		p := i & k * st
+		a[i] = loadAt[T](s, p)
+		b[i] = loadAt[T](s, p+far)
 	}
 	turn(&a)
 	turn(&b)
@@ -251,11 +253,11 @@ func colsFar[T sample](pix []T, o, st, n, taps int, l *limits) {
 		turn(&b)
 	}
 	for i := 0; i < min(n, 8); i += 2 {
-		store2(pix, o+i*st, o+(i+1)*st, a[i], a[i+1])
+		store2At[T](s, i*st, (i+1)*st, a[i], a[i+1])
 	}
 	if n == 16 {
 		for i := 0; i < 8; i += 2 {
-			store2(pix, o+far+i*st, o+far+(i+1)*st, b[i], b[i+1])
+			store2At[T](s, far+i*st, far+(i+1)*st, b[i], b[i+1])
 		}
 	}
 }
@@ -265,9 +267,115 @@ func turn(v *[8]i16) {
 }
 
 func cdefVector[T sample](dst []T, st int, tmp *cdefBlock, w, h int, c *cdefParams) {
+	cdefWords(dst, st, tmp, w, h, c, false)
+}
+
+// cdefOpenVector needs no marks for samples that do not exist.
+func cdefOpenVector[T sample](dst []T, st int, src []T, o, ss, w, h int, c *cdefParams, tmp *cdefBlock) {
+	if bytewise[T]() {
+		d, s := unsafe.Pointer(&dst[0]), span(src, o-2*ss-2, ss, 20, h+4)
+		_ = dst[(h-1)*st+w-1]
+		cdefBytes(d, st, unsafe.Add(s, 2*ss+2), ss, w, h, c)
+		return
+	}
+	aroundVector(tmp, src, o-2*ss-2, ss, h)
+	cdefWords(dst, st, tmp, w, h, c, true)
+}
+
+// cdefBytes filters four lines at a time, all with bytes: what raises a sample
+// and what lowers it are added up apart, and neither exceeds 228.
+func cdefBytes(dst unsafe.Pointer, st int, src unsafe.Pointer, ss, w, h int, c *cdefParams) {
+	pri, sec := archsimd.BroadcastUint8x32(uint8(c.pri)), archsimd.BroadcastUint8x32(uint8(c.sec))
+	ps, ts := archsimd.BroadcastUint32x8(uint32(c.priShift)), archsimd.BroadcastUint32x8(uint32(c.secShift))
+	pm, tm := archsimd.BroadcastUint8x32(0xff>>(c.priShift&7)), archsimd.BroadcastUint8x32(0xff>>(c.secShift&7))
+	eight, low := archsimd.BroadcastUint8x32(8), archsimd.BroadcastUint8x32(15)
+	var first [4]int
+	var second [8]int
+	for k := range 2 {
+		o := cdefBytesAt(c.dir+2, k, ss)
+		first[2*k], first[2*k+1] = o, -o
+		o, p := cdefBytesAt(c.dir+4, k, ss), cdefBytesAt(c.dir, k, ss)
+		second[4*k], second[4*k+1], second[4*k+2], second[4*k+3] = o, -o, p, -p
+	}
+	for y := 0; y < h; y += 4 {
+		s := unsafe.Add(src, y*ss)
+		px := fourLines(s, ss)
+		lo, hi := px, px
+		var up, down u8
+		if c.pri != 0 {
+			var u, d, u0, d0 u8
+			for i, o := range &first {
+				if i == 2 {
+					u0, d0 = u, d
+				}
+				v := fourLines(unsafe.Add(s, o), ss)
+				lo, hi = lo.Min(v), hi.Max(v)
+				more, less := v.SubSaturated(px), px.SubSaturated(v)
+				far := more.Or(less).ReshapeToUint32s().ShiftRight(ps).ReshapeToUint8s().And(pm)
+				most := pri.SubSaturated(far)
+				u, d = u.Add(more.Min(most)), d.Add(less.Min(most))
+			}
+			// Weights of 4 and 2, or of 3 for all.
+			if c.priTap[0] == 4 {
+				u, d = u.Add(u0), d.Add(d0)
+				up, down = u.Add(u), d.Add(d)
+			} else {
+				up, down = u.Add(u).Add(u), d.Add(d).Add(d)
+			}
+		}
+		if c.sec != 0 {
+			var u, d u8
+			for i, o := range &second {
+				if i == 4 {
+					// The nearer ones count twice.
+					up, down = up.Add(u), down.Add(d)
+				}
+				v := fourLines(unsafe.Add(s, o), ss)
+				lo, hi = lo.Min(v), hi.Max(v)
+				more, less := v.SubSaturated(px), px.SubSaturated(v)
+				far := more.Or(less).ReshapeToUint32s().ShiftRight(ts).ReshapeToUint8s().And(tm)
+				most := sec.SubSaturated(far)
+				u, d = u.Add(more.Min(most)), d.Add(less.Min(most))
+			}
+			up, down = up.Add(u), down.Add(d)
+		}
+		rise := up.SubSaturated(down).Add(eight).ReshapeToUint16s().ShiftAllRight(4).ReshapeToUint8s().And(low)
+		fall := down.SubSaturated(up).Add(eight).ReshapeToUint16s().ShiftAllRight(4).ReshapeToUint8s().And(low)
+		var t [4]uint64
+		px.AddSaturated(rise).SubSaturated(fall).Max(lo).Min(hi).ReshapeToUint64s().StoreArray(&t)
+		// Ranging over a copy would go through 128-bit moves, which stall here.
+		for i := range t {
+			p, v := unsafe.Add(dst, (y+i)*st), t[i]
+			if w == 8 {
+				*(*uint64)(p) = v
+			} else {
+				*(*uint32)(p) = uint32(v)
+			}
+		}
+	}
+	archsimd.ClearAVXUpperBits()
+}
+
+// cdefBytesAt is cdefOffsets for a picture with lines of st samples.
+func cdefBytesAt(dir, k, st int) int {
+	d := &cdefSteps[dir][k]
+	return int(d[0])*st + int(d[1])
+}
+
+// fourLines returns the first eight bytes of four lines.
+func fourLines(p unsafe.Pointer, st int) u8 {
+	line := func(i int) archsimd.Uint64x2 {
+		return archsimd.LoadUint8x16Array((*[16]uint8)(unsafe.Add(p, i*st))).ReshapeToUint64s()
+	}
+	a, b := archsimd.Uint64x4{}.SetLo(line(0)).SetHi(line(2)), archsimd.Uint64x4{}.SetLo(line(1)).SetHi(line(3))
+	return a.InterleaveLoGrouped(b).ReshapeToUint8s()
+}
+
+func cdefWords[T sample](dst []T, st int, tmp *cdefBlock, w, h int, c *cdefParams, open bool) {
 	large := splat(cdefLarge)
 	pri, sec := splat(int16(c.pri)).ToBits(), splat(int16(c.sec)).ToBits()
 	ps, ss := archsimd.BroadcastUint16x16(1<<(15-c.priShift&15)), archsimd.BroadcastUint16x16(1<<(15-c.secShift&15))
+	d := span(dst, 0, st, w, h)
 	zero, eight := i16{}, splat(8)
 	for y := 0; y < h; y += 2 {
 		o := cdefOrigin + y*cdefStride
@@ -277,7 +385,7 @@ func cdefVector[T sample](dst []T, st int, tmp *cdefBlock, w, h int, c *cdefPara
 		}
 		px := at(o)
 		seen := func(v i16) i16 {
-			if c.open {
+			if open {
 				return v
 			}
 			return v.IfElse(v.Less(large), px)
@@ -308,11 +416,11 @@ func cdefVector[T sample](dst []T, st int, tmp *cdefBlock, w, h int, c *cdefPara
 		}
 		v := px.Add(sum.Add(eight).Add(sum.ShiftAllRight(15)).ShiftAllRight(4)).Max(lo).Min(hi).ToBits()
 		if w == 8 {
-			store8x2(dst, y*st, (y+1)*st, v.BitsToInt16())
+			store8x2At[T](d, y*st, (y+1)*st, v.BitsToInt16())
 			continue
 		}
 		// Four samples in each half.
-		p, q := unsafe.Pointer((*[4]T)(dst[y*st:])), unsafe.Pointer((*[4]T)(dst[(y+1)*st:]))
+		p, q := pointer[T](d, y*st), pointer[T](d, (y+1)*st)
 		if bytewise[T]() {
 			var t [8]uint32
 			v.AsUint8x32().PermuteOrZeroGrouped(mask(&packLo)).ReshapeToUint32s().StoreArray(&t)

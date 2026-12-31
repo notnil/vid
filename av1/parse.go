@@ -41,6 +41,9 @@ type block struct {
 	motion          uint8
 	filter          [2]uint8 // vertical and horizontal
 	skipMode        bool
+
+	lossless bool
+	level    [4]uint8 // of deblocking, if it varies
 }
 
 // output is what the parser produces for a tile.
@@ -194,13 +197,6 @@ func (t *tile) setLevels() {
 				}
 			}
 		}
-	}
-}
-
-func (t *tile) setLevel(v *[4]uint8, w4, h4 int) {
-	d := t.d
-	for y := range h4 {
-		fill(d.lvl[(t.by+y)*d.bw+t.bx:][:w4], *v)
 	}
 }
 
@@ -514,11 +510,6 @@ func (t *tile) block(bs int, edges uint8) bool {
 				t.cdefIx[i+3] = v
 			}
 		}
-		if d.coded != nil {
-			for y := t.by >> 1; y < (t.by+h4+1)>>1; y++ {
-				fill(d.coded[y*d.bw>>1+t.bx>>1:][:(w4+t.bx&1+1)>>1], true)
-			}
-		}
 	}
 	if h.deltaQ && (t.bx|t.by)&(d.sbStep-1) == 0 && (bw4 != d.sbStep || bh4 != d.sbStep || !b.skip) {
 		if v := t.delta(&m.deltaQ, h.deltaQRes); v != 0 {
@@ -722,15 +713,9 @@ func (t *tile) intraBlock(b *block, w4, h4 int) {
 		}
 	}
 
+	b.level = t.lvl[t.seg][0][0]
 	t.out.blocks = append(t.out.blocks, *b)
 	t.residual(b, w4, h4)
-	if d.lf[0] != nil {
-		d.markEdges(b, w4, h4)
-		if d.lvl != nil {
-			t.setLevel(&t.lvl[t.seg][0][0], w4, h4)
-		}
-	}
-
 	t.noteIntra(b)
 	if h.screenContent {
 		fill(a.palY[ax:ax+bw4], b.pal[0])
@@ -791,6 +776,31 @@ func (t *tile) residual(b *block, w4, h4 int) {
 					}
 				}
 			}
+		}
+	}
+}
+
+// mark notes what the filters need to know of a block.
+func (d *job) mark(b *block) {
+	dim := &blockDimensions[b.bs]
+	bx, by := int(b.bx), int(b.by)
+	w4, h4 := min(int(dim[0]), d.bw-bx), min(int(dim[1]), d.bh-by)
+	if d.coded != nil && !b.skip {
+		for y := by >> 1; y < (by+h4+1)>>1; y++ {
+			fill(d.coded[y*d.bw>>1+bx>>1:][:(w4+bx&1+1)>>1], true)
+		}
+	}
+	if d.lf[0] == nil {
+		return
+	}
+	if b.inter {
+		d.markInter(b, w4, h4, b.lossless)
+	} else {
+		d.markEdges(b, w4, h4)
+	}
+	if d.lvl != nil {
+		for y := range h4 {
+			fill(d.lvl[(by+y)*d.bw+bx:][:w4], b.level)
 		}
 	}
 }

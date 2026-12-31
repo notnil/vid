@@ -118,3 +118,10 @@ func Ordered(n, limit int, work func(i int), emit func(i int) error) error {
 	wg.Wait()
 	return err
 }
+
+// Ahead is how many frames a decoder works on at the same time: more than there
+// are processors, as some wait for what others decode.
+func Ahead() int {
+	n := runtime.GOMAXPROCS(0)
+	return n + n/2
+}

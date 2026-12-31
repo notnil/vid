@@ -164,9 +164,17 @@ func (d *job) saveMotion() {
 	}
 }
 
+// inverseSpan has 16384 divided by the number of frames.
+var inverseSpan = func() (t [32]uint16) {
+	for i := 1; i < 32; i++ {
+		t[i] = uint16(16384 / i)
+	}
+	return
+}()
+
 // scaleMV stretches a vector that spans den frames to num frames.
 func scaleMV(m mv, num, den int) mv {
-	f := int64(num * (16384 / den))
+	f := int64(num * int(inverseSpan[den&31]))
 	scale := func(v int16) int16 {
 		p := int64(v) * f
 		return int16(clip(int((p+8192+p>>63)>>14), -0x3fff, 0x3fff))
@@ -243,15 +251,16 @@ type mvStack struct {
 	isNew  bool
 }
 
-func (s *mvStack) put(m [2]mv, weight int) {
+func (s *mvStack) put(a, b mv, weight int) {
 	for i := range s.c[:s.n] {
-		if s.c[i].mv == m {
-			s.c[i].weight += weight
+		if c := &s.c[i]; c.mv[0] == a && c.mv[1] == b {
+			c.weight += weight
 			return
 		}
 	}
 	if s.n < len(s.c) {
-		s.c[s.n] = mvCandidate{m, weight}
+		c := &s.c[s.n]
+		c.mv[0], c.mv[1], c.weight = a, b, weight
 		s.n++
 	}
 }
@@ -261,35 +270,36 @@ func (s *mvStack) add(b *refBlock, weight int) {
 	if b.mv[0] == noMV {
 		return
 	}
-	var m [2]mv
+	var m0, m1 mv
 	if s.ref[1] < 0 {
 		switch s.ref[0] {
 		case b.ref[0]:
-			m[0] = b.mv[0]
+			m0 = b.mv[0]
 		case b.ref[1]:
-			m[0] = b.mv[1]
+			m0 = b.mv[1]
 		default:
 			return
 		}
 		if b.flags&refGlobal != 0 && s.global[0] != noMV {
-			m[0] = s.global[0]
+			m0 = s.global[0]
 		}
 	} else {
-		if b.ref != s.ref {
+		if b.ref[0] != s.ref[0] || b.ref[1] != s.ref[1] {
 			return
 		}
-		m = b.mv
+		m0, m1 = b.mv[0], b.mv[1]
 		if b.flags&refGlobal != 0 {
-			for i, g := range s.global {
-				if g != noMV {
-					m[i] = g
-				}
+			if g := s.global[0]; g != noMV {
+				m0 = g
+			}
+			if g := s.global[1]; g != noMV {
+				m1 = g
 			}
 		}
 	}
 	s.hit = true
 	s.isNew = s.isNew || b.flags&refNew != 0
-	s.put(m, weight)
+	s.put(m0, m1, weight)
 }
 
 // line scans n of size units along a row (axis 0) or column (axis 1) and
@@ -331,7 +341,7 @@ func (s *mvStack) sort(from, to int) {
 }
 
 // addTemporal takes the motion of an earlier frame.
-func (s *mvStack) addTemporal(d *job, b *temporal) (mv, bool) {
+func (s *mvStack) addTemporal(d *job, b *temporal, weight int) (mv, bool) {
 	if b.ref == 0 {
 		return mv{}, false
 	}
@@ -342,7 +352,7 @@ func (s *mvStack) addTemporal(d *job, b *temporal) (mv, bool) {
 			d.h.round(&m[i])
 		}
 	}
-	s.put(m, 2)
+	s.put(m[0], m[1], weight)
 	return m[0], true
 }
 
@@ -547,10 +557,19 @@ func (t *tile) findTemporal(bw, bh, w, h int, whole mv, ctx int) int {
 	by, bx := t.by>>1, t.bx>>1
 	o := by*st + bx
 	stepW, stepH := 1+b2i(bw >= 16), 1+b2i(bh >= 16)
+	endX := min((w+1)>>1, 8)
 	for y := 0; y < min((h+1)>>1, 8); y += stepH {
-		for x := 0; x < min((w+1)>>1, 8); x += stepW {
-			m, ok := s.addTemporal(d, &d.motion.project[o+y*st+x])
-			if ok && x|y == 0 {
+		row := d.motion.project[o+y*st:][:endX]
+		for x := 0; x < endX; x += stepW {
+			b := row[x]
+			// Neighbors often move alike.
+			n := 1
+			for x+stepW < endX && row[x+stepW] == b {
+				x += stepW
+				n++
+			}
+			m, ok := s.addTemporal(d, &b, 2*n)
+			if ok && y == 0 && x == (n-1)*stepW {
 				ctx = b2i(abs(int(m.x)-int(whole.x))|abs(int(m.y)-int(whole.y)) >= 16)
 			}
 		}
@@ -564,14 +583,14 @@ func (t *tile) findTemporal(bw, bh, w, h int, whole mv, ctx int) int {
 	bottom, right := min(t.y1>>1, by&^7+8), min(t.x1>>1, bx&^7+8)
 	below := by+bh8 < bottom
 	if below && bx-1 >= max(t.x0>>1, bx&^7) {
-		s.addTemporal(d, &at[o+bh8*st-1])
+		s.addTemporal(d, &at[o+bh8*st-1], 2)
 	}
 	if bx+bw8 < right {
 		if below {
-			s.addTemporal(d, &at[o+bh8*st+bw8])
+			s.addTemporal(d, &at[o+bh8*st+bw8], 2)
 		}
 		if by+bh8-1 < bottom {
-			s.addTemporal(d, &at[o+(bh8-1)*st+bw8])
+			s.addTemporal(d, &at[o+(bh8-1)*st+bw8], 2)
 		}
 	}
 	return ctx

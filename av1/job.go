@@ -2,6 +2,7 @@ package av1
 
 import (
 	"math"
+	"runtime"
 	"slices"
 
 	"github.com/notnil/vid/internal/par"
@@ -71,6 +72,9 @@ func (d *job) run() {
 		}
 	}
 	d.publish(ok)
+	// The frame that waited for this goes first: only one frame at a time can
+	// be parsed, while samples can be made for several.
+	runtime.Gosched()
 	if !ok {
 		d.p.damaged.Store(true)
 	}
@@ -113,36 +117,13 @@ func (d *job) prepare() bool {
 	d.maxv = 1<<s.bitDepth - 1
 	units := d.bw * d.bh
 
-	if d.prev != nil {
-		<-d.prev.parsed
-		d.first = *d.prev.cdf
-	} else {
-		d.first.init(h.qidx)
-	}
-	d.lastSegs = nil
-	if h.segEnabled {
-		var last *segmentMap
-		if q := d.prev; q != nil && (q.h.w+7)>>3<<1 == d.bw && (q.h.h+7)>>3<<1 == d.bh {
-			last = q.segs
-		}
-		if last != nil {
-			d.lastSegs = last.of
-		}
-		if h.segUpdate {
-			d.p.segs = newSegmentMap(units)
-			d.segs = d.p.segs.of
-		} else if last != nil {
-			last.users.Add(1)
-			d.p.segs = last
-		}
-	}
 	// Blocks that copy from an intra frame look for vectors as well, but not
 	// among those of an earlier frame.
 	d.motion.project = nil
 	if !h.intra {
 		for i, r := range d.refs {
 			if h.refMVs {
-				<-r.parsed
+				<-r.moved
 			}
 			d.scales[i].set(r, h.w, h.h)
 			d.warps[i] = h.global[i]
@@ -215,6 +196,32 @@ func (d *job) prepare() bool {
 		}
 	}
 
+	// Last what waits for the frame that this one continues: everything up to
+	// publish happens for one frame after the other.
+	if d.prev != nil {
+		<-d.prev.parsed
+		d.first = *d.prev.cdf
+	} else {
+		d.first.init(h.qidx)
+	}
+	d.lastSegs = nil
+	if h.segEnabled {
+		var last *segmentMap
+		if q := d.prev; q != nil && (q.h.w+7)>>3<<1 == d.bw && (q.h.h+7)>>3<<1 == d.bh {
+			last = q.segs
+		}
+		if last != nil {
+			d.lastSegs = last.of
+		}
+		if h.segUpdate {
+			d.p.segs = newSegmentMap(units)
+			d.segs = d.p.segs.of
+		} else if last != nil {
+			last.users.Add(1)
+			d.p.segs = last
+		}
+	}
+
 	for len(d.tiles) < len(d.parts) {
 		d.tiles = append(d.tiles, new(tile))
 	}
@@ -262,6 +269,7 @@ func (d *job) publish(ok bool) {
 		to.mvJoint = defaultModes.mv.joint
 		to.mvComp = [2]mvCDF{defaultModes.mv.comp, defaultModes.mv.comp}
 	}
+	close(d.p.parsed)
 	if d.p.motion != nil {
 		if ok {
 			d.saveMotion()
@@ -269,7 +277,7 @@ func (d *job) publish(ok bool) {
 			clear(d.p.motion)
 		}
 	}
-	close(d.p.parsed)
+	close(d.p.moved)
 }
 
 // start prepares to parse the i-th tile.

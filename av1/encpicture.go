@@ -45,8 +45,9 @@ func newSurface(s8 *seqHeader, h8 *frameHeader) *surface {
 	for c := 1; c < 3; c++ {
 		p.p8[c] = mem.Bytes.Get(p.stride[c]*s.rows[c] + margin)
 	}
-	p.parsed, p.done = make(chan struct{}), make(chan struct{})
+	p.parsed, p.moved, p.done = make(chan struct{}), make(chan struct{}), make(chan struct{})
 	close(p.parsed)
+	close(p.moved)
 	close(p.done)
 	p.Open()
 	p.Advance(math.MaxInt32)

@@ -451,16 +451,12 @@ func (t *tile) interBlock(b *block, w4, h4 int, n *around) {
 	}
 
 	t.splitTransforms(b)
+	b.lossless = h.lossless[t.seg]
+	b.level = t.lvl[t.seg][b.ref[0]+1][b2i(!b.global())]
 	t.out.blocks = append(t.out.blocks, *b)
 	t.interResidual(b, w4, h4)
 
 	t.noteInter(b)
-	if d.lf[0] != nil {
-		d.markInter(b, w4, h4, h.lossless[t.seg])
-		if d.lvl != nil {
-			t.setLevel(&t.lvl[t.seg][b.ref[0]+1][b2i(!b.global())], w4, h4)
-		}
-	}
 }
 
 // global reports if the motion of a block is that of the whole picture.

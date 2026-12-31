@@ -259,7 +259,7 @@ func testFilters[T sample](t *tester[T]) {
 		}
 	}
 	for range t.rounds(4000) {
-		var a, b cdefBlock
+		var a, scratch cdefBlock
 		t.fill(t.src[:testStride*13])
 		if t.rnd.IntN(2) > 0 {
 			for i := range t.src[:testStride*13] {
@@ -267,15 +267,9 @@ func testFilters[T sample](t *tester[T]) {
 			}
 		}
 		w, h := 4+4*t.rnd.IntN(2), 4+4*t.rnd.IntN(2)
-		t.scalar.around(&a, t.src, 0, testStride, h)
-		t.vector.around(&b, t.src, 0, testStride, h)
-		for y := range h + 4 {
-			if !slices.Equal(a[y*cdefStride:][:12], b[y*cdefStride:][:12]) {
-				t.Fatal("around")
-			}
-		}
+		cdefAround(&a, t.src, 0, testStride, h)
 		sh := t.depth - 8
-		c := cdefParams{pri: int32(t.rnd.IntN(16) << sh), sec: int32([]int{0, 1, 2, 4}[t.rnd.IntN(4)] << sh), dir: t.rnd.IntN(8), open: true}
+		c := cdefParams{pri: int32(t.rnd.IntN(16) << sh), sec: int32([]int{0, 1, 2, 4}[t.rnd.IntN(4)] << sh), dir: t.rnd.IntN(8)}
 		damping := 2 + sh + t.rnd.IntN(5)
 		c.priShift = uint8(max(0, damping-log2(uint32(max(c.pri, 1)))))
 		c.secShift = uint8(max(0, damping-log2(uint32(max(c.sec, 1)))))
@@ -283,9 +277,11 @@ func testFilters[T sample](t *tester[T]) {
 		if c.pri|c.sec == 0 {
 			continue
 		}
+		t.compare(fmt.Sprintf("open cdef with %+v", c), w, h, w, func(k *kernels[T], dst []T) {
+			k.cdefOpen(dst, testStride, t.src, 2*testStride+2, testStride, w, h, &c, &scratch)
+		})
 		if t.rnd.IntN(3) == 0 {
 			// Parts of what is around the block do not exist.
-			c.open = false
 			edges := t.rnd.IntN(16)
 			for i := range a {
 				x, y := i%cdefStride, i/cdefStride

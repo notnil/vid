@@ -6,7 +6,10 @@ type limits struct{ edge, inner, high uint8 }
 // filterSpace is what the loop filter needs for a picture.
 type filterSpace struct {
 	limits [64]limits
-	line   [8]run // along an edge
+	// Edges are 4 samples apart, first those that go down and then those that
+	// go across. A bit of used is set if the run at that place is in use.
+	line [2][16][8]run
+	used [2][16]uint8
 }
 
 func (f *filterSpace) prepare(h *header) {
@@ -25,14 +28,6 @@ func (f *filterSpace) prepare(h *header) {
 	}
 }
 
-// cell is what the loop filter needs to know of 8x8 samples of a plane.
-type cell struct {
-	level  uint8
-	tx     uint8
-	coded  bool  // the transforms inside have edges to filter
-	bx, by uint8 // the size of the block in samples of luma, less one
-}
-
 // filterRow filters a row of superblocks.
 func (b *builder[T]) filterRow(y int) {
 	for x := 0; x < b.j.cols; x += 8 {
@@ -42,28 +37,31 @@ func (b *builder[T]) filterRow(y int) {
 	}
 }
 
+// filterSquare filters a plane of a superblock: first all edges that go down,
+// then those that go across.
 func (b *builder[T]) filterSquare(plane, row, col int) {
 	j := b.j
 	ssx, ssy := j.p.shiftX(plane), j.p.shiftY(plane)
-	pix, stride := b.pix[plane], j.p.stride[plane]
-	cols, rows := 8>>ssx, 8>>ssy
-	var cells [64]cell
-	for y := range rows {
-		for x := range cols {
-			r, k := row+y<<ssy, col+x<<ssx
-			if r >= j.rows || k >= j.cols {
-				continue
-			}
-			m := &j.blocks[j.grid[r*j.cols+k]]
-			c := &cells[y*cols+x]
+	f := &b.filter
+	f.used = [2][16]uint8{}
+	right, bottom := 8*j.cols, 8*j.rows
+	for y := range min(8, j.rows-row+ssy) >> ssy {
+		r := row + y<<ssy
+		grid := j.grid[r*j.cols+col:]
+		for x := range min(8, j.cols-col+ssx) >> ssx {
+			k := col + x<<ssx
+			m := &j.blocks[grid[x<<ssx]]
 			moves := 1
 			if m.mode < nearestMV || m.mode == zeroMV {
 				moves = 0
 			}
-			c.level = j.levels[m.seg&7][m.ref[0]&3][moves]
-			c.tx = m.tx
+			level := j.levels[m.seg&7][m.ref[0]&3][moves]
+			if level == 0 {
+				continue
+			}
+			tx := m.tx
 			if plane > 0 {
-				c.tx = m.utx
+				tx = m.utx
 			}
 			bx, by := m.size, m.size
 			if ssx == 1 {
@@ -72,77 +70,70 @@ func (b *builder[T]) filterSquare(plane, row, col int) {
 			if ssy == 1 {
 				by = max(by, block16x16)
 			}
-			c.bx, c.by = 8*unitsWide[bx]-1, 8*unitsHigh[by]-1
-			c.coded = !m.inter() || !m.skip
-		}
-	}
-	for pass := range 2 {
-		down := pass == 1
-		edges, runs := 16>>ssx, rows
-		if down {
-			edges, runs = 16>>ssy, cols
-		}
-		for edge := range edges {
-			line := &b.filter.line
-			*line = [8]run{}
-			any := false
-			for i := range runs {
-				var x, y int
-				var c *cell
-				var size uint8
-				if down {
-					x, y = col*8+i<<(3+ssx), row*8+edge*(4<<ssy)
-					c = &cells[(edge>>1*cols+i)&63]
-					size = c.by
-				} else {
-					x, y = col*8+edge*(4<<ssx), row*8+i<<(3+ssy)
-					c = &cells[(i*cols+edge>>1)&63]
-					size = c.bx
+			// Edges between transforms count if they code something.
+			coded := !m.inter() || !m.skip
+			inside := 1<<tx - 1 // bits of a position that are set inside of a transform
+			lim := f.limits[level&63]
+			if k > 0 && (k&int(unitsWide[bx]-1) == 0 || coded && 2*x&inside == 0) {
+				w := uint8(16)
+				if tx == tx4 && x&3 != 0 {
+					w = 4
+				} else if tx < tx16 || ssx == 1 && k == j.cols-1 {
+					w = 8
 				}
-				if c.level == 0 { // also outside of the picture
-					continue
-				}
-				at, end := x, 8*j.cols
-				if down {
-					at, end = y, 8*j.rows
-				}
-				if at == 0 || at >= end {
-					continue
-				}
-				ofTransform := edge&(1<<c.tx-1) == 0
-				if down && ssx == 1 && j.cols&1 != 0 && edge&1 != 0 && x+8 >= j.cols*8 {
-					ofTransform = false
-				}
-				if at&int(size) != 0 && !(ofTransform && c.coded) {
-					continue
-				}
-				width := uint8(4)
-				switch {
-				case c.tx == tx4 && edge&7 != 0:
-				case c.tx < tx16 || !down && ssx == 1 && x>>3 == j.cols-1 || down && ssy == 1 && y>>3 == j.rows-1:
-					width = 8
-				default:
-					width = 16
-				}
-				line[i] = run{width, b.filter.limits[c.level&63]}
-				any = true
+				f.add(0, 2*x, y, run{w, lim})
 			}
-			if !any {
-				continue
-			}
-			o := row*8>>ssy*stride + col*8>>ssx
-			for i := 0; i < runs; i += 2 {
-				if line[i].width|line[i+1].width == 0 {
-					continue
+			if r > 0 && (r&int(unitsHigh[by]-1) == 0 || coded && 2*y&inside == 0) {
+				w := uint8(16)
+				if tx == tx4 && y&3 != 0 {
+					w = 4
+				} else if tx < tx16 || ssy == 1 && r == j.rows-1 {
+					w = 8
 				}
-				if down {
-					b.kernels.edge(pix, o+4*edge*stride+8*i, stride, true, &line[i], &line[i+1], j.h.depth)
-				} else {
-					b.kernels.edge(pix, o+4*edge+8*i*stride, stride, false, &line[i], &line[i+1], j.h.depth)
+				f.add(1, 2*y, x, run{w, lim})
+			}
+			if tx == tx4 && coded {
+				if 8*k+4<<ssx < right {
+					f.add(0, 2*x+1, y, run{4, lim})
+				}
+				if 8*r+4<<ssy < bottom && !(ssx == 1 && k == j.cols-1) {
+					f.add(1, 2*y+1, x, run{4, lim})
 				}
 			}
 		}
 	}
+	pix, stride := b.pix[plane], j.p.stride[plane]
+	o := row*8>>ssy*stride + col*8>>ssx
+	for pass := range f.used {
+		across, along := 4, 8*stride
+		if pass == 1 {
+			across, along = 4*stride, 8
+		}
+		for edge, used := range &f.used[pass] {
+			line := &f.line[pass][edge]
+			for i := 0; used != 0; i += 2 {
+				two := used & 3
+				if used >>= 2; two == 0 {
+					continue
+				}
+				m, n := &line[i&7], &line[(i+1)&7]
+				if two&1 == 0 {
+					m = &noRun
+				} else if two&2 == 0 {
+					n = &noRun
+				}
+				b.kernels.edge(pix, o+edge*across+i*along, stride, pass == 1, m, n, j.h.depth)
+			}
+		}
+	}
+}
+
+var noRun run
+
+// add notes that eight samples along an edge need filtering.
+func (f *filterSpace) add(pass, edge, i int, r run) {
+	f.line[pass&1][edge&15][i&7] = r
+	f.used[pass&1][edge&15] |= 1 << (i & 7)
 }
 
 // run is what to do with 8 samples along an edge.

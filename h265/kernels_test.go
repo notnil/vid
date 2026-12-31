@@ -157,11 +157,11 @@ func testKernels[T sample](t *testing.T, depth int) {
 
 		offsets := [5]int16{int16(r.IntN(63) - 31), int16(r.IntN(63) - 31), 0, int16(r.IntN(63) - 31), int16(r.IntN(63) - 31)}
 		first := r.IntN(32)
-		plain.saoBands(a[o:][:w], src[o:], (*[4]int16)(offsets[:]), first, depth)
-		fast.saoBands(b[o:][:w], src[o:], (*[4]int16)(offsets[:]), first, depth)
+		plain.saoBands(a[o:], stride, src, o, stride, w, h, (*[4]int16)(offsets[:]), first, depth)
+		fast.saoBands(b[o:], stride, src, o, stride, w, h, (*[4]int16)(offsets[:]), first, depth)
 		same("saoBands", w, offsets, first)
-		plain.saoEdges(a[o:][:w], src[o:], src[o-stride-1:], src[o+stride+1:], &offsets, top)
-		fast.saoEdges(b[o:][:w], src[o:], src[o-stride-1:], src[o+stride+1:], &offsets, top)
+		plain.saoEdges(a[o:], stride, src, o, stride, stride+1, w, h, &offsets, top)
+		fast.saoEdges(b[o:], stride, src, o, stride, stride+1, w, h, &offsets, top)
 		same("saoEdges", w, offsets)
 	}
 }

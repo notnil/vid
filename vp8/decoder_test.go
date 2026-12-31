@@ -140,6 +140,23 @@ func TestKernels(t *testing.T) {
 		filterDownScalar(a, stride, src, o, stride, h, tp)
 		filterDown(b, stride, src, o, stride, h, tp)
 		same("filterDown", h)
+		if hasAVX2 {
+			w := 4 + 4*r.IntN(2)
+			var wide [16 * 16]uint8
+			narrow := func(name string, wanted, fast func(dst []uint8)) {
+				copy(b, a)
+				wanted(wide[:])
+				fast(b[o:])
+				for y := range h {
+					copy(a[o+y*stride:][:w], wide[16*y:])
+				}
+				same(name, w, h)
+			}
+			narrow("narrowAcross", func(d []uint8) { filterAcrossScalar(d, 16, src, o, stride, h, tp) },
+				func(d []uint8) { narrowAcross(d, stride, src, o, stride, w, h, tp) })
+			narrow("narrowDown", func(d []uint8) { filterDownScalar(d, 16, src, o, stride, h, tp) },
+				func(d []uint8) { narrowDown(d, stride, src, o, stride, w, h, tp) })
+		}
 
 		var c, d [stripLen]int16
 		for i := range c {

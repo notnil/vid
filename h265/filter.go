@@ -1,5 +1,10 @@
 package h265
 
+import (
+	"encoding/binary"
+	"math/bits"
+)
+
 const (
 	saoOff = iota
 	saoBand
@@ -91,16 +96,8 @@ func (r *recon[T]) offsetRow(w *worker, row int) {
 	r.offset(w, row, top, end)
 }
 
-// strength rates the edge between two 4x4 blocks: 2 next to intra blocks, 1
-// if the motion differs or a residual was added, or 0.
-func (w *worker) strength(p, q int, h *header, hp *header, tx bool) uint8 {
-	f := w.flags[p] | w.flags[q]
-	if f&isIntra != 0 {
-		return 2
-	}
-	if tx && f&hasCoefs != 0 {
-		return 1
-	}
+// strength is 1 if the motion of two 4x4 blocks differs, or 0.
+func (w *worker) strength(p, q int, h, hp *header) uint8 {
 	a, b := &w.motion[p], &w.motion[q]
 	if hp == h && *a == *b {
 		return 0
@@ -140,47 +137,82 @@ func (r *recon[T]) deblock(w *worker, row int, vertical bool) {
 	s := w.sps
 	y0, y1 := row<<s.ctb>>2, min((row+1)<<s.ctb, s.h)>>2
 	marks, tx := uint8(edgeTxH|edgeMvH), uint8(edgeTxH)
-	before := w.w4
-	stepX, stepY := 4, 2
+	before, step := w.w4, 2
+	places := uint64(0x00FF00FF00FF00FF) // where edges can be among eight blocks
 	if vertical {
 		marks, tx = edgeTxV|edgeMvV, edgeTxV
-		before = 1
-		stepX, stepY = 2, 4
+		before, step = 1, 4
+	} else {
+		places = ^uint64(0)
 	}
-	for y := y0; y < y1; y += stepY {
-		for x := 0; x < w.w4; x += stepX {
-			// Four parts of four lines each make an edge.
-			any := uint8(0)
-			keep := uint8(0)
-			var bs [4]uint8
-			n := min(4, w.w4-x)
-			if vertical {
-				n = min(4, y1-y)
+	places &= uint64(marks) * 0x0101010101010101
+	for y := y0; y < y1; y += step {
+		lines := 1
+		if vertical {
+			lines = min(4, y1-y)
+		}
+		for x0 := 0; x0 < w.w4; x0 += 8 {
+			found := uint64(0)
+			for i := range lines {
+				// Another goroutine may write the next row of blocks.
+				found |= eight(w.flags[:(y+i+1)*w.w4], (y+i)*w.w4+x0)
 			}
-			at := y*w.w4 + x
-			for i := range n {
-				q := at + i
+			found &= places
+			for found != 0 {
+				// Four parts of four lines each make an edge.
+				x := bits.TrailingZeros64(found) >> 3
 				if vertical {
-					q = at + i*w.w4
+					found &^= 0xFF << (8 * uint(x))
+				} else {
+					x &^= 3
+					found &^= 0xFFFFFFFF << (8 * uint(x))
 				}
-				f := w.flags[q]
-				if f&marks == 0 {
-					continue
-				}
-				qx, qy, px, py := x+i, y, x+i, y-1
+				x += x0
+				any, keep := uint8(0), uint8(0)
+				var bs [4]uint8
+				n, along := min(4, w.w4-x), 1
+				h, hp := w.ownerAt(x, y), (*header)(nil)
 				if vertical {
-					qx, qy, px, py = x, y+i, x-1, y+i
+					n, along = lines, w.w4
+					hp = w.ownerAt(x-1, y)
+				} else {
+					hp = w.ownerAt(x, y-1)
 				}
-				h, hp := w.ownerAt(qx, qy), w.ownerAt(px, py)
-				bs[i] = w.strength(q-before, q, h, hp, f&tx != 0)
-				any |= bs[i]
-				keep |= (f | w.flags[q-before]) & noFilter
-			}
-			if any != 0 {
-				r.deblockEdge(w, x, y, vertical, &bs, keep != 0)
+				q := y*w.w4 + x
+				for i := range n {
+					if f := w.flags[q]; f&marks != 0 {
+						g := w.flags[q-before]
+						switch {
+						case (f|g)&isIntra != 0:
+							bs[i&3] = 2
+						case f&tx != 0 && (f|g)&hasCoefs != 0:
+							bs[i&3] = 1
+						default:
+							bs[i&3] = w.strength(q-before, q, h, hp)
+						}
+						any |= bs[i&3]
+						keep |= (f | g) & noFilter
+					}
+					q += along
+				}
+				if any != 0 {
+					r.deblockEdge(w, x, y, vertical, &bs, h, keep != 0)
+				}
 			}
 		}
 	}
+}
+
+// eight returns eight bytes, with zeros for those past the end.
+func eight(b []uint8, at int) uint64 {
+	if at+8 <= len(b) {
+		return binary.LittleEndian.Uint64(b[at:])
+	}
+	v := uint64(0)
+	for i, c := range b[at:] {
+		v |= uint64(c) << (8 * uint(i))
+	}
+	return v
 }
 
 func (w *worker) ownerAt(x4, y4 int) *header {
@@ -189,14 +221,13 @@ func (w *worker) ownerAt(x4, y4 int) *header {
 }
 
 // deblockEdge filters an edge of 16 luma samples that starts at a 4x4 block.
-func (r *recon[T]) deblockEdge(w *worker, x, y int, vertical bool, bs *[4]uint8, keep bool) {
+func (r *recon[T]) deblockEdge(w *worker, x, y int, vertical bool, bs *[4]uint8, h *header, keep bool) {
 	s := w.sps
 	before := w.w8
 	if vertical {
 		before = 1
 	}
 	var qps [4]int
-	var hs [4]*header
 	n := 0
 	r.beta, r.tc = [4]int32{}, [4]int32{}
 	chroma := false
@@ -212,8 +243,7 @@ func (r *recon[T]) deblockEdge(w *worker, x, y int, vertical bool, bs *[4]uint8,
 		at := qy>>1*w.w8 + qx>>1
 		// Edges lie between blocks of 8x8.
 		qp := (int(w.qps[at]) + int(w.qps[at-before]) + 1) >> 1
-		h := w.ownerAt(qx, qy)
-		qps[i], hs[i] = qp, h
+		qps[i] = qp
 		r.beta[i] = int32(betaTable[min(max(qp+h.beta, 0), 51)]) << (s.depth[0] - 8)
 		r.tc[i] = int32(tcTable[min(max(qp+2*int(b-1)+h.tc, 0), 53)]) << (s.depth[0] - 8)
 		chroma = chroma || b == 2
@@ -250,7 +280,7 @@ func (r *recon[T]) deblockEdge(w *worker, x, y int, vertical bool, bs *[4]uint8,
 		for i, b := range bs {
 			if b == 2 {
 				q := chromaQuantizer(qps[i]+w.pps.qpOffset[c], s.arrayType())
-				tc[i] = int32(tcTable[min(max(q+2+hs[i].tc, 0), 53)]) << (s.depth[1] - 8)
+				tc[i] = int32(tcTable[min(max(q+2+h.tc, 0), 53)]) << (s.depth[1] - 8)
 			}
 		}
 		if *tc == [4]int32{} {
@@ -338,16 +368,11 @@ func (r *recon[T]) offsetBlock(w *worker, c, col, row, a, n, st int, first, last
 	at := st + 1 + x0
 	src := r.buf
 	if o.kind == saoBand {
-		for y := range n {
-			r.saoBands(dst[y*stride:][:bw], src[at+y*st:], &o.offset, int(o.class), depth)
-		}
+		r.saoBands(dst, stride, src, at, st, bw, n, &o.offset, int(o.class), depth)
 	} else {
 		d := [4]int{1, st, st + 1, st - 1}[o.class&3]
 		r.offsets = [5]int16{o.offset[0], o.offset[1], 0, o.offset[2], o.offset[3]}
-		for y := range n {
-			q := at + y*st
-			r.saoEdges(dst[y*stride:][:bw], src[q:], src[q-d:], src[q+d:], &r.offsets, int32(1)<<depth-1)
-		}
+		r.saoEdges(dst, stride, src, at, st, d, bw, n, &r.offsets, int32(1)<<depth-1)
 		// Put back the samples whose neighbors are out of reach.
 		keep := func(x, y, w, h int) {
 			for j := range h {

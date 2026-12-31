@@ -21,6 +21,9 @@ type tuning struct {
 	settle                float32 // do not divide blocks without coefficients that cost less than this for each sample
 	rect                  float32 // code halves if they look better than this part of the whole
 	usual                 float32 // do not divide blocks that cost this part of what such blocks do
+	rivals                float32 // code predictions whose guessed cost is up to this many times the least one
+	even                  float32 // do not try smaller transforms if no quarter of a block has more than this many times its share of the errors
+	narrow                int     // do not code blocks of this level and above whole where the neighbors are much smaller
 }
 
 // block64 has rows of 64 samples and room for vector code to read on.
@@ -158,7 +161,9 @@ func (x *encWorker) region(y, col, level int, limit float32) float32 {
 	// The levels of the best way so far are below this mark.
 	mark := len(x.levels)
 	done := false // it is in the picture
-	if parts[partNone] < never {
+	// Between neighbors that are far smaller a large block rarely wins.
+	narrow := !j.h.intra() && below && right && level >= x.tune.narrow && ctx&3 == 3 && (level == 3 || x.around.partition(y, col, level-1)&3 == 3)
+	if parts[partNone] < never && !narrow {
 		c := x.unit(&n.best[0], y, col, partSizes[level][partNone], best-parts[partNone]) + parts[partNone]
 		if c < best {
 			best, shape = c, partNone
@@ -176,7 +181,7 @@ func (x *encWorker) region(y, col, level int, limit float32) float32 {
 			}
 		}
 	}
-	if !settled && level > 0 && (x.tune.rect > 0 || shape < 0) {
+	if !narrow && !settled && level > 0 && (x.tune.rect > 0 || shape < 0) {
 		for _, s := range [2]int{partHorizontal, partVertical} {
 			if parts[s] == never || shape == partNone && n.best[0].skip {
 				continue
@@ -374,7 +379,7 @@ func (x *encWorker) unit(out *choice, y, col int, size uint8, limit float32) flo
 	found := false
 	mark := len(x.levels)
 	for i := range min(x.tune.keep, len(list)) {
-		if i > 0 && float32(list[i].cost) > 1.15*float32(list[0].cost) {
+		if i > 0 && float32(list[i].cost) > float32(x.tune.rivals*float32(list[0].cost)) {
 			break
 		}
 		c := x.codeInter(&list[i], b, base, skip, best, out)
@@ -599,6 +604,12 @@ func (x *encWorker) codeInter(o *option, b area, bits float32, skip *[2]float32,
 	mark := len(x.levels)
 	last := never
 	for i := range min(x.tune.sizes, most+1) {
+		if i == 1 && x.tune.even > 0 {
+			src, ss := x.source(0, 8*int(k.x), 8*int(k.y))
+			if x.k.Even(src, ss, x.pred[0][0][:], 64, 8*int(unitsWide[k.size]), 8*int(unitsHigh[k.size]), x.tune.even) {
+				break
+			}
+		}
 		k.tx = uint8(most - i)
 		k.utx = x.job.chromaTx(&k.block)
 		k.at = int32(len(x.levels))

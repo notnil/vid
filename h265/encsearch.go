@@ -564,11 +564,11 @@ func (x *encWorker) codeInter(b area, lg int, u *unit, p *samples) (coded, plain
 	if u.split {
 		tlg, parts = lg-1, 4
 	}
-	coded, plain = x.codeResidual(b, tlg, parts, u, p)
+	coded, plain = x.codeResidual(b, tlg, parts, u, p, never)
 	if !u.split && x.tune.splitTx && u.coded() && x.sps.maxDepth[0] > 0 {
 		v := *u
 		v.split = true
-		if j, _ := x.codeResidual(b, lg-1, 4, &v, p); j < coded {
+		if j, _ := x.codeResidual(b, lg-1, 4, &v, p, coded); j < coded {
 			*u, coded = v, j
 		}
 	}
@@ -594,7 +594,7 @@ func (x *encWorker) energy(b area, p *samples) (j float32) {
 	return j
 }
 
-func (x *encWorker) codeResidual(b area, tlg, parts int, u *unit, p *samples) (coded, plain float32) {
+func (x *encWorker) codeResidual(b area, tlg, parts int, u *unit, p *samples, limit float32) (coded, plain float32) {
 	size := 1 << tlg
 	deep := int(b2u(parts > 1))
 	if x.canSplit(u) {
@@ -606,7 +606,9 @@ func (x *encWorker) codeResidual(b area, tlg, parts int, u *unit, p *samples) (c
 		src, ss := x.plane(0, b.x+ox, b.y+oy)
 		e, j := x.codeBlock(&u.tx[0][i], src, ss, p.y[oy*64+ox:], 64, tlg, 0, scanDiag, false, flag)
 		plain += e
-		coded += j
+		if coded += j; coded >= limit {
+			return never, never
+		}
 	}
 	clg := tlg - 1
 	if clg < 2 {

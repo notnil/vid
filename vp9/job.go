@@ -3,6 +3,7 @@ package vp9
 import (
 	"encoding/binary"
 	"math"
+	"runtime"
 	"slices"
 
 	"github.com/notnil/vid/internal/arith"
@@ -96,6 +97,9 @@ func (j *job) run() {
 		}
 	}
 	j.publish()
+	// The frame that waited for this goes first: only one frame at a time can
+	// be read, while samples can be made for several.
+	runtime.Gosched()
 	if !ok {
 		j.p.damaged.Store(true)
 	}

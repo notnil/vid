@@ -5,6 +5,7 @@ package h264
 import (
 	"encoding/binary"
 	"simd/archsimd"
+	"unsafe"
 )
 
 // The vector code stays with registers of 256 bits and clears their upper
@@ -33,7 +34,23 @@ func vectorize(k *kernels[uint8]) {
 	k.strongChroma = strongChromaVector
 }
 
-func bytesAt(p []uint8, o int) *[16]uint8 { return (*[16]uint8)(p[o:]) }
+func bytesAt(p []uint8, o int) *[16]uint8 {
+	_ = p[o+15]
+	return (*[16]uint8)(unsafe.Pointer(&p[o]))
+}
+
+// span checks that h lines of n samples from p[o] on are there, so that what
+// follows can do without a check for each line.
+func span(p []uint8, o, stride, n, h int) unsafe.Pointer {
+	_ = p[o+(h-1)*stride+n-1]
+	return unsafe.Pointer(&p[o])
+}
+
+func line16(p unsafe.Pointer, o int) *[16]uint8 { return (*[16]uint8)(unsafe.Add(p, o)) }
+
+func line8(p unsafe.Pointer, o int) *[8]uint8 { return (*[8]uint8)(unsafe.Add(p, o)) }
+
+func line4(p unsafe.Pointer, o int) *[4]uint8 { return (*[4]uint8)(unsafe.Add(p, o)) }
 
 // widen loads 16 bytes as 16-bit lanes.
 func widen(p *[16]uint8) i16 {
@@ -74,22 +91,22 @@ func store2(a, b i16, p, q *[16]uint8) {
 }
 
 // put2 stores the first w bytes of two lines.
-func put2(dst []uint8, ds, w int, a, b i16) {
+func put2(p unsafe.Pointer, o, ds, w int, a, b i16) {
 	if w == 16 {
-		store2(a, b, bytesAt(dst, 0), bytesAt(dst, ds))
+		store2(a, b, line16(p, o), line16(p, o+ds))
 		return
 	}
-	var t [32]uint8
-	join(a, b).StoreArray(&t)
+	var t [4]uint64
+	join(a, b).ReshapeToUint64s().StoreArray(&t)
 	if w == 8 {
-		binary.LittleEndian.PutUint64(dst, binary.LittleEndian.Uint64(t[:]))
-		binary.LittleEndian.PutUint64(dst[ds:], binary.LittleEndian.Uint64(t[16:]))
+		binary.LittleEndian.PutUint64(line8(p, o)[:], t[0])
+		binary.LittleEndian.PutUint64(line8(p, o+ds)[:], t[2])
 	} else if w == 4 {
-		binary.LittleEndian.PutUint32(dst, binary.LittleEndian.Uint32(t[:]))
-		binary.LittleEndian.PutUint32(dst[ds:], binary.LittleEndian.Uint32(t[16:]))
+		binary.LittleEndian.PutUint32(line4(p, o)[:], uint32(t[0]))
+		binary.LittleEndian.PutUint32(line4(p, o+ds)[:], uint32(t[2]))
 	} else {
-		binary.LittleEndian.PutUint16(dst, binary.LittleEndian.Uint16(t[:]))
-		binary.LittleEndian.PutUint16(dst[ds:], binary.LittleEndian.Uint16(t[16:]))
+		*(*[2]uint8)(unsafe.Add(p, o)) = [2]uint8{uint8(t[0]), uint8(t[0] >> 8)}
+		*(*[2]uint8)(unsafe.Add(p, o+ds)) = [2]uint8{uint8(t[2]), uint8(t[2] >> 8)}
 	}
 }
 
@@ -105,112 +122,282 @@ func mean(a, b i16) i16 { return a.AsUint16x16().Average(b.AsUint16x16()).AsInt1
 
 func round5(v i16) i16 { return clampU8(v.Add(splat(16)).ShiftAllRight(5)) }
 
-func across6(s []uint8, o int) i16 {
-	p := (*[24]uint8)(s[o:])
-	return tap6(widen((*[16]uint8)(p[0:])), widen((*[16]uint8)(p[1:])), widen((*[16]uint8)(p[2:])),
-		widen((*[16]uint8)(p[3:])), widen((*[16]uint8)(p[4:])), widen((*[16]uint8)(p[5:])))
+// lines2 loads 16 bytes of two lines, one in each half.
+func lines2(p unsafe.Pointer, o, ss int) u8 {
+	return u8{}.SetLo(archsimd.LoadUint8x16Array(line16(p, o))).SetHi(archsimd.LoadUint8x16Array(line16(p, o+ss)))
 }
 
-func lumaVector(dst []uint8, ds int, src []uint8, ss, w, h, fx, fy int, top int32) {
-	switch {
-	case fx|fy == 0:
-		for y := range h {
-			s, d := src[(y+2)*ss+2:], dst[y*ds:]
-			switch w {
-			case 16:
-				*(*[16]uint8)(d) = *(*[16]uint8)(s)
-			case 8:
-				*(*[8]uint8)(d) = *(*[8]uint8)(s)
-			default:
-				*(*[4]uint8)(d) = *(*[4]uint8)(s)
+// store2x stores the first w bytes of both halves.
+func store2x(p unsafe.Pointer, o, ds, w int, v u8) {
+	if w == 16 {
+		v.GetLo().StoreArray(line16(p, o))
+		v.GetHi().StoreArray(line16(p, o+ds))
+		return
+	}
+	var t [4]uint64
+	v.ReshapeToUint64s().StoreArray(&t)
+	switch w {
+	case 8:
+		*(*uint64)(unsafe.Add(p, o)), *(*uint64)(unsafe.Add(p, o+ds)) = t[0], t[2]
+	case 4:
+		*(*uint32)(unsafe.Add(p, o)), *(*uint32)(unsafe.Add(p, o+ds)) = uint32(t[0]), uint32(t[2])
+	default:
+		*(*uint16)(unsafe.Add(p, o)), *(*uint16)(unsafe.Add(p, o+ds)) = uint16(t[0]), uint16(t[2])
+	}
+}
+
+// pack2 packs the low bytes of a and b in each half.
+func pack2(a, b i16) u8 {
+	return a.AsUint8x32().PermuteOrZeroGrouped(mask(&packLo)).Or(b.AsUint8x32().PermuteOrZeroGrouped(mask(&packHi)))
+}
+
+// pack1 packs the low bytes of each half.
+func pack1(a i16) u8 { return a.AsUint8x32().PermuteOrZeroGrouped(mask(&packLo)) }
+
+// The filter 1, -5, 20, 20, -5, 1 two taps at a time, and the bytes that each
+// two of them take.
+var (
+	tapsOut, tapsMid, tapsIn = laneMask(1, -5, 1, -5, 1, -5, 1, -5, 1, -5, 1, -5, 1, -5, 1, -5), laneMask(20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20),
+		laneMask(-5, 1, -5, 1, -5, 1, -5, 1, -5, 1, -5, 1, -5, 1, -5, 1)
+	next0 = laneMask(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8)
+	next2 = laneMask(2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10)
+	next4 = laneMask(4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12)
+)
+
+// taps6 applies the filter to bytes in pairs, without rounding.
+func taps6(ab, cd, ef u8) i16 {
+	return ab.DotProductPairsSaturated(mask(&tapsOut)).Add(ef.DotProductPairsSaturated(mask(&tapsIn))).
+		Add(cd.DotProductPairsSaturated(mask(&tapsMid)))
+}
+
+// row6 filters eight samples of two lines.
+func row6(p unsafe.Pointer, o, ss int) i16 {
+	v := lines2(p, o, ss)
+	return taps6(v.PermuteOrZeroGrouped(mask(&next0)), v.PermuteOrZeroGrouped(mask(&next2)), v.PermuteOrZeroGrouped(mask(&next4)))
+}
+
+// lumaVector filters two lines at a time.
+func lumaVector(dst []uint8, ds int, src []uint8, o, ss, w, h, fx, fy int, top int32) {
+	if fx|fy == 0 {
+		s, d := span(src, o, ss, w, h), span(dst, 0, ds, w, h)
+		switch w {
+		case 16:
+			for y := range h {
+				*line16(d, y*ds) = *line16(s, y*ss)
+			}
+		case 8:
+			for y := range h {
+				*line8(d, y*ds) = *line8(s, y*ss)
+			}
+		default:
+			for y := range h {
+				*line4(d, y*ds) = *line4(s, y*ss)
 			}
 		}
 		return
+	}
+	switch {
 	case fy == 0:
+		s, d := span(src, o-2, ss, 16+8, h), span(dst, 0, ds, w, h)
 		for y := 0; y < h; y += 2 {
-			o := (y + 2) * ss
-			a, b := round5(across6(src, o)), round5(across6(src, o+ss))
-			if fx != 2 {
-				o += 2 + fx>>1
-				a, b = mean(a, widen(bytesAt(src, o))), mean(b, widen(bytesAt(src, o+ss)))
+			o := y * ss
+			var v u8
+			if w == 16 {
+				v = pack2(round5(row6(s, o, ss)), round5(row6(s, o+8, ss)))
+			} else {
+				v = pack1(round5(row6(s, o, ss)))
 			}
-			put2(dst[y*ds:], ds, w, a, b)
+			if fx != 2 {
+				v = v.Average(lines2(s, o+2+fx>>1, ss))
+			}
+			store2x(d, y*ds, ds, w, v)
 		}
 	case fx == 0 || fy != 2 && fx != 2:
-		// Vertical, mixed with whole samples or with horizontal ones.
-		o := 2 + fx>>1
-		r0, r1, r2 := widen(bytesAt(src, o)), widen(bytesAt(src, o+ss)), widen(bytesAt(src, o+2*ss))
-		r3, r4 := widen(bytesAt(src, o+3*ss)), widen(bytesAt(src, o+4*ss))
-		for y := 0; y < h; y += 2 {
-			q := o + (y+5)*ss
-			r5, r6 := widen(bytesAt(src, q)), widen(bytesAt(src, q+ss))
-			a, b := round5(tap6(r0, r1, r2, r3, r4, r5)), round5(tap6(r1, r2, r3, r4, r5, r6))
-			if fx != 0 {
-				q := (y + 2 + fy>>1) * ss
-				a, b = mean(a, round5(across6(src, q))), mean(b, round5(across6(src, q+ss)))
-			} else if fy == 1 {
-				a, b = mean(a, r2), mean(b, r3)
-			} else if fy == 3 {
-				a, b = mean(a, r3), mean(b, r4)
-			}
-			put2(dst[y*ds:], ds, w, a, b)
-			r0, r1, r2, r3, r4 = r2, r3, r4, r5, r6
+		if w == 16 {
+			downLuma16(dst, ds, src, o, ss, h, fx, fy)
+		} else {
+			downLuma8(dst, ds, src, o, ss, w, h, fx, fy)
 		}
+	case w == 16:
+		centerLuma16(dst, ds, src, o, ss, h, fx, fy)
 	default:
-		var t [22][16]int16
-		for y := range h + 5 {
-			across6(src, y*ss).StoreArray(&t[y%22])
-		}
-		line := func(y int) i16 { return archsimd.LoadInt16x16Array(&t[y%22]) }
-		center := func(y int) i16 {
-			a, b, c := line(y).Add(line(y+5)), line(y+1).Add(line(y+4)), line(y+2).Add(line(y+3))
-			v := a.Sub(b).ShiftAllRight(2).Sub(b).AddSaturated(c).ShiftAllRight(2).Add(c)
-			return clampU8(v.Add(splat(32)).ShiftAllRight(6))
-		}
-		for y := 0; y < h; y += 2 {
-			a, b := center(y), center(y+1)
-			if fy != 2 {
-				a, b = mean(a, round5(line(y+2+fy>>1))), mean(b, round5(line(y+3+fy>>1)))
-			} else if fx != 2 {
-				o := 2 + fx>>1 + y*ss
-				r1, r2, r3 := widen(bytesAt(src, o+ss)), widen(bytesAt(src, o+2*ss)), widen(bytesAt(src, o+3*ss))
-				r4, r5 := widen(bytesAt(src, o+4*ss)), widen(bytesAt(src, o+5*ss))
-				a = mean(a, round5(tap6(widen(bytesAt(src, o)), r1, r2, r3, r4, r5)))
-				b = mean(b, round5(tap6(r1, r2, r3, r4, r5, widen(bytesAt(src, o+6*ss)))))
-			}
-			put2(dst[y*ds:], ds, w, a, b)
-		}
+		centerLuma8(dst, ds, src, o, ss, w, h, fx, fy)
 	}
 	archsimd.ClearAVXUpperBits()
 }
 
+// weaveLow puts the first eight bytes of the lines in a and b side by side.
+func weaveLow(a, b u8) u8 {
+	return a.ReshapeToUint64s().InterleaveLoGrouped(b.ReshapeToUint64s()).ReshapeToUint8s().PermuteOrZeroGrouped(mask(&pairs))
+}
+
+// downLuma16 is downLuma for blocks of 16 columns.
+func downLuma16(dst []uint8, ds int, src []uint8, at, ss, h, fx, fy int) {
+	left := 2 // columns before the block
+	if fx == 0 {
+		left = 0
+	}
+	s, d := span(src, at-2*ss-left, ss, 16+4*left, h+5), span(dst, 0, ds, 16, h)
+	o := left + fx>>1
+	r0, r1, r2 := widen(line16(s, o)), widen(line16(s, o+ss)), widen(line16(s, o+2*ss))
+	r3, r4 := widen(line16(s, o+3*ss)), widen(line16(s, o+4*ss))
+	for y := 0; y < h; y += 2 {
+		q := o + (y+5)*ss
+		r5, r6 := widen(line16(s, q)), widen(line16(s, q+ss))
+		v := join(round5(tap6(r0, r1, r2, r3, r4, r5)), round5(tap6(r1, r2, r3, r4, r5, r6)))
+		if fx != 0 {
+			q := (y + 2 + fy>>1) * ss
+			v = v.Average(pack2(round5(row6(s, q, ss)), round5(row6(s, q+8, ss))))
+		} else if fy != 2 {
+			v = v.Average(lines2(s, o+(y+2+fy>>1)*ss, ss))
+		}
+		store2x(d, y*ds, ds, 16, v)
+		r0, r1, r2, r3, r4 = r2, r3, r4, r5, r6
+	}
+}
+
+// downLuma8 filters vertically, and mixes the result with whole samples or with
+// horizontal ones.
+func downLuma8(dst []uint8, ds int, src []uint8, at, ss, w, h, fx, fy int) {
+	left := 2 // columns before the block
+	if fx == 0 {
+		left = 0
+	}
+	s, d := span(src, at-2*ss-left, ss, 16+4*left, h+5), span(dst, 0, ds, w, h)
+	o := left + fx>>1
+	r0, r1, r2, r3 := lines2(s, o, ss), lines2(s, o+ss, ss), lines2(s, o+2*ss, ss), lines2(s, o+3*ss, ss)
+	p0, p1 := weaveLow(r0, r1), weaveLow(r2, r3)
+	for y := 0; y < h; y += 2 {
+		q := o + (y+4)*ss
+		r4, r5 := lines2(s, q, ss), lines2(s, q+ss, ss)
+		p2 := weaveLow(r4, r5)
+		v := pack1(round5(taps6(p0, p1, p2)))
+		if fx != 0 {
+			v = v.Average(pack1(round5(row6(s, (y+2+fy>>1)*ss, ss))))
+		} else if fy == 1 {
+			v = v.Average(r2)
+		} else if fy == 3 {
+			v = v.Average(r3)
+		}
+		store2x(d, y*ds, ds, w, v)
+		r2, r3, p0, p1 = r4, r5, p1, p2
+	}
+}
+
+// center6 filters rows that have been filtered already.
+func center6(a, b, c, d, e, f i16) i16 {
+	a, b, c = a.Add(f), b.Add(e), c.Add(d)
+	v := a.Sub(b).ShiftAllRight(2).Sub(b).AddSaturated(c).ShiftAllRight(2).Add(c)
+	return clampU8(v.Add(splat(32)).ShiftAllRight(6))
+}
+
+// centerLuma16 is for places in the middle of a column or a row.
+func centerLuma16(dst []uint8, ds int, src []uint8, at, ss, h, fx, fy int) {
+	s, d := span(src, at-2*ss-2, ss, 16+8, h+5), span(dst, 0, ds, 16, h)
+	// Columns 0-7 of a line come before columns 0-7 of the next one.
+	var t [2][24][8]int16
+	for y := 0; y < h+5; y += 2 {
+		next := ss
+		if y == h+4 {
+			next = 0
+		}
+		row6(s, y*ss, next).StoreArray(twoRows(&t[0], y))
+		row6(s, y*ss+8, next).StoreArray(twoRows(&t[1], y))
+	}
+	for y := 0; y < h; y += 2 {
+		a, b := centerPair(&t[0], y), centerPair(&t[1], y)
+		v := pack2(a, b)
+		if fy != 2 {
+			v = v.Average(pack2(round5(pairAt(&t[0], y+2+fy>>1)), round5(pairAt(&t[1], y+2+fy>>1))))
+		} else if fx != 2 {
+			o := 2 + fx>>1 + y*ss
+			r1, r2, r3 := widen(line16(s, o+ss)), widen(line16(s, o+2*ss)), widen(line16(s, o+3*ss))
+			r4, r5 := widen(line16(s, o+4*ss)), widen(line16(s, o+5*ss))
+			v = v.Average(join(round5(tap6(widen(line16(s, o)), r1, r2, r3, r4, r5)),
+				round5(tap6(r1, r2, r3, r4, r5, widen(line16(s, o+6*ss))))))
+		}
+		store2x(d, y*ds, ds, 16, v)
+	}
+}
+
+func centerLuma8(dst []uint8, ds int, src []uint8, at, ss, w, h, fx, fy int) {
+	s, d := span(src, at-2*ss-2, ss, 16+3, h+5), span(dst, 0, ds, w, h)
+	var t [24][8]int16
+	for y := 0; y < h+5; y += 2 {
+		next := ss
+		if y == h+4 {
+			next = 0
+		}
+		row6(s, y*ss, next).StoreArray(twoRows(&t, y))
+	}
+	for y := 0; y < h; y += 2 {
+		v := pack1(centerPair(&t, y))
+		if fy != 2 {
+			v = v.Average(pack1(round5(pairAt(&t, y+2+fy>>1))))
+		} else if fx != 2 {
+			o := 2 + fx>>1 + y*ss
+			r0, r1, r2 := lines2(s, o, ss), lines2(s, o+ss, ss), lines2(s, o+2*ss, ss)
+			r3, r4, r5 := lines2(s, o+3*ss, ss), lines2(s, o+4*ss, ss), lines2(s, o+5*ss, ss)
+			v = v.Average(pack1(round5(taps6(weaveLow(r0, r1), weaveLow(r2, r3), weaveLow(r4, r5)))))
+		}
+		store2x(d, y*ds, ds, w, v)
+	}
+}
+
+func twoRows(t *[24][8]int16, y int) *[16]int16 {
+	_ = t[y+1]
+	return (*[16]int16)(unsafe.Pointer(&t[y]))
+}
+
+// pairAt loads lines y and y+1.
+func pairAt(t *[24][8]int16, y int) i16 {
+	return archsimd.LoadInt16x16Array(twoRows(t, y))
+}
+
+func centerPair(t *[24][8]int16, y int) i16 {
+	return center6(pairAt(t, y), pairAt(t, y+1), pairAt(t, y+2), pairAt(t, y+3), pairAt(t, y+4), pairAt(t, y+5))
+}
+
 func chromaVector(dst []uint8, ds int, src []uint8, ss, w, h, fx, fy int) {
 	if fx|fy == 0 {
+		s, d := span(src, 0, ss, w, h), span(dst, 0, ds, w, h)
+		if w == 8 {
+			for y := range h {
+				*line8(d, y*ds) = *line8(s, y*ss)
+			}
+			return
+		}
 		for y := range h {
-			copy(dst[y*ds:][:w], src[y*ss:])
+			copy(unsafe.Slice((*uint8)(unsafe.Add(d, y*ds)), w), unsafe.Slice((*uint8)(unsafe.Add(s, y*ss)), w))
 		}
 		return
 	}
-	a, b := splat(int16((8-fx)*(8-fy))), splat(int16(fx*(8-fy)))
-	c, d := splat(int16((8-fx)*fy)), splat(int16(fx*fy))
-	r := splat(32)
-	p, q := widen(bytesAt(src, 0)), widen(bytesAt(src, 1))
+	d := span(dst, 0, ds, w, h)
+	c0 := archsimd.BroadcastInt16x16(int16((8-fx)*(8-fy) | fx*(8-fy)<<8)).AsInt8x32()
+	c1 := archsimd.BroadcastInt16x16(int16((8-fx)*fy | fx*fy<<8)).AsInt8x32()
+	m, r := mask(&next0), splat(32)
+	if fy == 0 {
+		s := span(src, 0, ss, 16, h)
+		for y := 0; y < h; y += 2 {
+			a := lines2(s, y*ss, ss).PermuteOrZeroGrouped(m).DotProductPairsSaturated(c0)
+			store2x(d, y*ds, ds, w, pack1(a.Add(r).ShiftAllRight(6)))
+		}
+		archsimd.ClearAVXUpperBits()
+		return
+	}
+	s := span(src, 0, ss, 16, h+1)
 	for y := 0; y < h; y += 2 {
-		o := (y + 1) * ss
-		s, t := widen(bytesAt(src, o)), widen(bytesAt(src, o+1))
-		m := p.Mul(a).Add(q.Mul(b)).Add(s.Mul(c)).Add(t.Mul(d)).Add(r).ShiftAllRight(6)
-		p, q = widen(bytesAt(src, o+ss)), widen(bytesAt(src, o+ss+1))
-		n := s.Mul(a).Add(t.Mul(b)).Add(p.Mul(c)).Add(q.Mul(d)).Add(r).ShiftAllRight(6)
-		put2(dst[y*ds:], ds, w, m, n)
+		a := lines2(s, y*ss, ss).PermuteOrZeroGrouped(m).DotProductPairsSaturated(c0)
+		b := lines2(s, (y+1)*ss, ss).PermuteOrZeroGrouped(m).DotProductPairsSaturated(c1)
+		store2x(d, y*ds, ds, w, pack1(a.Add(b).Add(r).ShiftAllRight(6)))
 	}
 	archsimd.ClearAVXUpperBits()
 }
 
 func mixVector(dst []uint8, ds int, src []uint8, ss, w, h int) {
+	d, s := span(dst, 0, ds, 16, h), span(src, 0, ss, 16, h)
 	for y := 0; y < h; y += 2 {
-		d := dst[y*ds:]
-		put2(d, ds, w, mean(widen(bytesAt(d, 0)), widen(bytesAt(src, y*ss))),
-			mean(widen(bytesAt(d, ds)), widen(bytesAt(src, (y+1)*ss))))
+		store2x(d, y*ds, ds, w, lines2(d, y*ds, ds).Average(lines2(s, y*ss, ss)))
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -232,8 +419,9 @@ func mixPairs(dst []uint8, ds int, src []uint8, ss, w, h int, w0, w1, round, off
 	k := archsimd.BroadcastInt32x8(w0&0xFFFF | w1<<16).AsInt16x16()
 	r, o := archsimd.BroadcastInt32x8(round), splat(int16(offset))
 	sh := archsimd.BroadcastUint32x8(uint32(shift))
+	d := span(dst, 0, ds, 16, h)
 	line := func(y int) i16 {
-		a := widen(bytesAt(dst, y*ds))
+		a := widen(line16(d, y*ds))
 		b := i16{}
 		if src != nil {
 			b = widen(bytesAt(src, y*ss))
@@ -243,7 +431,7 @@ func mixPairs(dst []uint8, ds int, src []uint8, ss, w, h int, w0, w1, round, off
 		return clampU8(lo.SaturateToInt16ConcatGrouped(hi).AddSaturated(o))
 	}
 	for y := 0; y < h; y += 2 {
-		put2(dst[y*ds:], ds, w, line(y), line(y+1))
+		put2(d, y*ds, ds, w, line(y), line(y+1))
 	}
 	archsimd.ClearAVXUpperBits()
 }
@@ -265,7 +453,8 @@ func idct4Fast(dst []uint8, stride int, c *[16]int32, top int32) {
 		u, v := b>>1-e, b+e>>1
 		c[i], c[4+i], c[8+i], c[12+i] = s+v, t+u, t-u, s-v
 	}
-	r0, r1, r2, r3 := (*[4]uint8)(dst), (*[4]uint8)(dst[stride:]), (*[4]uint8)(dst[2*stride:]), (*[4]uint8)(dst[3*stride:])
+	d := span(dst, 0, stride, 4, 4)
+	r0, r1, r2, r3 := line4(d, 0), line4(d, stride), line4(d, 2*stride), line4(d, 3*stride)
 	for x := range 4 {
 		a, b, d, e := c[4*x], c[4*x+1], c[4*x+2], c[4*x+3]
 		s, t := a+d, a-d
@@ -327,10 +516,10 @@ func idct8Vector(dst []uint8, stride int, c *[64]int32, top int32) {
 	for i := range 8 {
 		zero.StoreArray((*[8]int32)(c[8*i:]))
 	}
+	d := span(dst, 0, stride, 8, 8)
 	// Two lines at a time, each in one half.
 	add := func(y int, a, b i32) {
-		d := dst[y*stride:]
-		p, q := (*[8]uint8)(d), (*[8]uint8)(d[stride:])
+		p, q := line8(d, y*stride), line8(d, (y+1)*stride)
 		v := a.ShiftAllRight(6).SaturateToInt16ConcatGrouped(b.ShiftAllRight(6)).AsInt64x4()
 		// The order of the quarters is a, b, a, b.
 		s := archsimd.BroadcastUint64x4(binary.LittleEndian.Uint64(p[:])).AsUint8x32().PermuteOrZeroGrouped(mask(&quarters[0]))
@@ -397,23 +586,23 @@ func normalLuma(p2, p1, p0, q0, q1, q2 i16, alpha, beta int32, limit i16) (i16, 
 // numbers are lines 0, 1, 8 and 9, and so on.
 type lines16 [16]uint64
 
-func (r *lines16) load(p []uint8, at, stride int) {
+func (r *lines16) load(p unsafe.Pointer, stride int) {
 	for i := range 4 {
-		o := at + 2*i*stride
-		r[4*i] = binary.LittleEndian.Uint64(p[o:])
-		r[4*i+1] = binary.LittleEndian.Uint64(p[o+stride:])
-		r[4*i+2] = binary.LittleEndian.Uint64(p[o+8*stride:])
-		r[4*i+3] = binary.LittleEndian.Uint64(p[o+9*stride:])
+		o := 2 * i * stride
+		r[4*i] = binary.LittleEndian.Uint64(line8(p, o)[:])
+		r[4*i+1] = binary.LittleEndian.Uint64(line8(p, o+stride)[:])
+		r[4*i+2] = binary.LittleEndian.Uint64(line8(p, o+8*stride)[:])
+		r[4*i+3] = binary.LittleEndian.Uint64(line8(p, o+9*stride)[:])
 	}
 }
 
-func (r *lines16) store(p []uint8, at, stride int) {
+func (r *lines16) store(p unsafe.Pointer, stride int) {
 	for i := range 4 {
-		o := at + 2*i*stride
-		binary.LittleEndian.PutUint64(p[o:], r[4*i])
-		binary.LittleEndian.PutUint64(p[o+stride:], r[4*i+1])
-		binary.LittleEndian.PutUint64(p[o+8*stride:], r[4*i+2])
-		binary.LittleEndian.PutUint64(p[o+9*stride:], r[4*i+3])
+		o := 2 * i * stride
+		binary.LittleEndian.PutUint64(line8(p, o)[:], r[4*i])
+		binary.LittleEndian.PutUint64(line8(p, o+stride)[:], r[4*i+1])
+		binary.LittleEndian.PutUint64(line8(p, o+8*stride)[:], r[4*i+2])
+		binary.LittleEndian.PutUint64(line8(p, o+9*stride)[:], r[4*i+3])
 	}
 }
 
@@ -453,18 +642,20 @@ func edgeLumaVector(p []uint8, at, across, along, seg int, alpha, beta int32, tc
 	}
 	limit := limits(tc, &limitLanes)
 	if along == 1 {
-		p2, p1, p0 := widen(bytesAt(p, at-3*across)), widen(bytesAt(p, at-2*across)), widen(bytesAt(p, at-across))
-		q0, q1, q2 := widen(bytesAt(p, at)), widen(bytesAt(p, at+across)), widen(bytesAt(p, at+2*across))
+		s := span(p, at-3*across, across, 16, 6)
+		p2, p1, p0 := widen(line16(s, 0)), widen(line16(s, across)), widen(line16(s, 2*across))
+		q0, q1, q2 := widen(line16(s, 3*across)), widen(line16(s, 4*across)), widen(line16(s, 5*across))
 		p1, p0, q0, q1, ok := normalLuma(p2, p1, p0, q0, q1, q2, alpha, beta, limit)
 		if ok {
-			store2(p1, p0, bytesAt(p, at-2*across), bytesAt(p, at-across))
-			store2(q0, q1, bytesAt(p, at), bytesAt(p, at+across))
+			store2(p1, p0, line16(s, across), line16(s, 2*across))
+			store2(q0, q1, line16(s, 3*across), line16(s, 4*across))
 		}
 		archsimd.ClearAVXUpperBits()
 		return
 	}
 	var r lines16
-	r.load(p, at-4, along)
+	s := span(p, at-4, along, 8, 16)
+	r.load(s, along)
 	p3, p2, p1, p0, q0, q1, q2, q3 := r.columns()
 	p1, p0, q0, q1, ok := normalLuma(p2, p1, p0, q0, q1, q2, alpha, beta, limit)
 	if ok {
@@ -472,7 +663,7 @@ func edgeLumaVector(p []uint8, at, across, along, seg int, alpha, beta int32, tc
 	}
 	archsimd.ClearAVXUpperBits()
 	if ok {
-		r.store(p, at-4, along)
+		r.store(s, along)
 	}
 }
 
@@ -508,19 +699,21 @@ func strongLumaVector(p []uint8, at, across, along, n int, alpha, beta int32) {
 		return
 	}
 	if along == 1 {
-		p3, p2, p1, p0 := widen(bytesAt(p, at-4*across)), widen(bytesAt(p, at-3*across)), widen(bytesAt(p, at-2*across)), widen(bytesAt(p, at-across))
-		q0, q1, q2, q3 := widen(bytesAt(p, at)), widen(bytesAt(p, at+across)), widen(bytesAt(p, at+2*across)), widen(bytesAt(p, at+3*across))
+		s := span(p, at-4*across, across, 16, 8)
+		p3, p2, p1, p0 := widen(line16(s, 0)), widen(line16(s, across)), widen(line16(s, 2*across)), widen(line16(s, 3*across))
+		q0, q1, q2, q3 := widen(line16(s, 4*across)), widen(line16(s, 5*across)), widen(line16(s, 6*across)), widen(line16(s, 7*across))
 		p2, p1, p0, q0, q1, q2, ok := strongLuma16(p3, p2, p1, p0, q0, q1, q2, q3, alpha, beta)
 		if ok {
-			store2(p2, p1, bytesAt(p, at-3*across), bytesAt(p, at-2*across))
-			store2(p0, q0, bytesAt(p, at-across), bytesAt(p, at))
-			store2(q1, q2, bytesAt(p, at+across), bytesAt(p, at+2*across))
+			store2(p2, p1, line16(s, across), line16(s, 2*across))
+			store2(p0, q0, line16(s, 3*across), line16(s, 4*across))
+			store2(q1, q2, line16(s, 5*across), line16(s, 6*across))
 		}
 		archsimd.ClearAVXUpperBits()
 		return
 	}
 	var r lines16
-	r.load(p, at-4, along)
+	s := span(p, at-4, along, 8, 16)
+	r.load(s, along)
 	p3, p2, p1, p0, q0, q1, q2, q3 := r.columns()
 	p2, p1, p0, q0, q1, q2, ok := strongLuma16(p3, p2, p1, p0, q0, q1, q2, q3, alpha, beta)
 	if ok {
@@ -528,7 +721,7 @@ func strongLumaVector(p []uint8, at, across, along, n int, alpha, beta int32) {
 	}
 	archsimd.ClearAVXUpperBits()
 	if ok {
-		r.store(p, at-4, along)
+		r.store(s, along)
 	}
 }
 
@@ -565,10 +758,11 @@ var limitLanes4 = [32]int8{
 // columns4 loads eight lines of four samples as columns. Each half of the
 // registers has four lines.
 func columns4(p []uint8, at, stride int) (a, b, c, d i16) {
+	s := span(p, at, stride, 4, 8)
 	var r [4]uint64
 	for i := range r {
-		q := p[at+2*i*stride:]
-		r[i] = uint64(binary.LittleEndian.Uint32(q)) | uint64(binary.LittleEndian.Uint32(q[stride:]))<<32
+		o := 2 * i * stride
+		r[i] = uint64(binary.LittleEndian.Uint32(line4(s, o)[:])) | uint64(binary.LittleEndian.Uint32(line4(s, o+stride)[:]))<<32
 	}
 	v := archsimd.LoadUint64x4Array(&r).ReshapeToUint8s()
 	return v.PermuteOrZeroGrouped(mask(&column4[0])).AsInt16x16(), v.PermuteOrZeroGrouped(mask(&column4[1])).AsInt16x16(),
@@ -580,8 +774,10 @@ func storePairs(p []uint8, at, stride int, a, b i16) {
 	var r [4]uint64
 	a.Or(b.ShiftAllLeft(8)).ToBits().ReshapeToUint64s().StoreArray(&r)
 	archsimd.ClearAVXUpperBits()
+	s := span(p, at, stride, 2, 8)
 	for i := range 8 {
-		binary.LittleEndian.PutUint16(p[at+i*stride:], uint16(r[i>>2<<1]>>(i&3*16)))
+		v := uint16(r[i>>2<<1] >> (i & 3 * 16))
+		*(*[2]uint8)(unsafe.Add(s, i*stride)) = [2]uint8{uint8(v), uint8(v >> 8)}
 	}
 }
 
@@ -597,10 +793,11 @@ func edgeChromaVector(p []uint8, at, across, along, seg int, alpha, beta int32, 
 		return
 	}
 	limit := limits(tc, &limitLanes2)
-	p1, p0 := widen(bytesAt(p, at-2*across)), widen(bytesAt(p, at-across))
-	q0, q1 := widen(bytesAt(p, at)), widen(bytesAt(p, at+across))
+	s := span(p, at-2*across, across, 16, 4)
+	p1, p0 := widen(line16(s, 0)), widen(line16(s, across))
+	q0, q1 := widen(line16(s, 2*across)), widen(line16(s, 3*across))
 	p0, q0 = normalChroma(p1, p0, q0, q1, alpha, beta, limit)
-	put2(p[at-across:], across, 8, p0, q0)
+	put2(s, across, across, 8, p0, q0)
 	archsimd.ClearAVXUpperBits()
 }
 
@@ -615,9 +812,10 @@ func strongChromaVector(p []uint8, at, across, along, n int, alpha, beta int32) 
 		strongChromaScalar(p, at, across, along, n, alpha, beta)
 		return
 	}
-	p1, p0 := widen(bytesAt(p, at-2*across)), widen(bytesAt(p, at-across))
-	q0, q1 := widen(bytesAt(p, at)), widen(bytesAt(p, at+across))
+	s := span(p, at-2*across, across, 16, 4)
+	p1, p0 := widen(line16(s, 0)), widen(line16(s, across))
+	q0, q1 := widen(line16(s, 2*across)), widen(line16(s, 3*across))
 	p0, q0 = strongChroma8(p1, p0, q0, q1, alpha, beta)
-	put2(p[at-across:], across, 8, p0, q0)
+	put2(s, across, across, 8, p0, q0)
 	archsimd.ClearAVXUpperBits()
 }

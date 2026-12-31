@@ -9,10 +9,10 @@ package h265
 
 import (
 	"bytes"
-	"runtime"
 	"time"
 
 	"github.com/notnil/vid"
+	"github.com/notnil/vid/internal/par"
 )
 
 func init() {
@@ -25,8 +25,9 @@ func init() {
 // defaults.
 type DecoderOptions struct {
 	// Workers is how many pictures are decoded at the same time, at the cost
-	// of memory for each. Zero stands for the number of processors. The output
-	// is the same for all values.
+	// of memory for each. Zero stands for half as many more than there are
+	// processors, since some wait for others. The output is the same for all
+	// values.
 	Workers int
 }
 
@@ -68,7 +69,7 @@ type Decoder struct {
 // from an MP4 or Matroska file, whose packets have a length before each NAL
 // unit. If it is nil, packets have start codes.
 func NewDecoder(config []byte, o *DecoderOptions) (*Decoder, error) {
-	d := &Decoder{limit: runtime.GOMAXPROCS(0)}
+	d := &Decoder{limit: par.Ahead()}
 	if o != nil && o.Workers > 0 {
 		d.limit = o.Workers
 	}

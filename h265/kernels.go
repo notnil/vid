@@ -32,12 +32,14 @@ type kernels[T sample] struct {
 	edgeLuma   func(p []T, at, across, along int, beta, tc *[4]int32, top int32)
 	edgeChroma func(p []T, at, across, along, n int, tc *[4]int32, top int32)
 
-	saoBands func(dst, src []T, offset *[4]int16, first, depth int)
-	saoEdges func(dst, src, a, b []T, offsets *[5]int16, top int32)
+	// The adaptive offsets take w x h samples from src[o] on. The neighbors
+	// that count for saoEdges are d before and after.
+	saoBands func(dst []T, ds int, src []T, o, ss, w, h int, offset *[4]int16, first, depth int)
+	saoEdges func(dst []T, ds int, src []T, o, ss, d, w, h int, offsets *[5]int16, top int32)
 }
 
 // scratch holds the rows between a horizontal and a vertical filter.
-type scratch = [(64 + 7) * predStride]int16
+type scratch = [(64 + 8) * predStride]int16
 
 func newKernels[T sample]() (k kernels[T]) {
 	scalarKernels(&k)
@@ -209,26 +211,31 @@ func addFlatScalar[T sample](dst []T, stride, n int, v, top int32) {
 
 // saoBandsScalar adds an offset to the samples in four of the thirty-two bands
 // of values, from the given first one on.
-func saoBandsScalar[T sample](dst, src []T, offset *[4]int16, first, depth int) {
+func saoBandsScalar[T sample](dst []T, ds int, src []T, o, ss, w, h int, offset *[4]int16, first, depth int) {
 	var table [32]int32
 	for i, v := range offset {
 		table[(first+i)&31] = int32(v)
 	}
 	shift, top := uint(depth-5), int32(1)<<depth-1
-	src = src[:len(dst)]
-	for i, v := range src {
-		dst[i] = T(min(max(int32(v)+table[v>>shift&31], 0), top))
+	for y := range h {
+		row := dst[y*ds:][:w]
+		for i, v := range src[o+y*ss:][:w] {
+			row[i] = T(min(max(int32(v)+table[v>>shift&31], 0), top))
+		}
 	}
 }
 
 // saoEdgesScalar compares each sample with a neighbor on both sides. offsets
 // holds what to add for a valley, a concave corner, nothing, a convex corner
 // and a peak.
-func saoEdgesScalar[T sample](dst, src, a, b []T, offsets *[5]int16, top int32) {
-	src, a, b = src[:len(dst)], a[:len(dst)], b[:len(dst)]
-	for i, v := range src {
-		k := 2 + sign(v, a[i]) + sign(v, b[i])
-		dst[i] = T(min(max(int32(v)+int32(offsets[k]), 0), top))
+func saoEdgesScalar[T sample](dst []T, ds int, src []T, o, ss, d, w, h int, offsets *[5]int16, top int32) {
+	for y := range h {
+		at := o + y*ss
+		row, a, b := dst[y*ds:][:w], src[at-d:][:w], src[at+d:][:w]
+		for i, v := range src[at:][:w] {
+			k := 2 + sign(v, a[i]) + sign(v, b[i])
+			row[i] = T(min(max(int32(v)+int32(offsets[k]), 0), top))
+		}
 	}
 }
 
