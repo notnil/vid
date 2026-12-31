@@ -32,6 +32,7 @@ func vectorize(k *kernels[uint8]) {
 	k.strongLuma = strongLumaVector
 	k.edgeChroma = edgeChromaVector
 	k.strongChroma = strongChromaVector
+	k.chromaPair = chromaPairVector
 }
 
 func bytesAt(p []uint8, o int) *[16]uint8 {
@@ -656,14 +657,25 @@ func edgeLumaVector(p []uint8, at, across, along, seg int, alpha, beta int32, tc
 	var r lines16
 	s := span(p, at-4, along, 8, 16)
 	r.load(s, along)
-	p3, p2, p1, p0, q0, q1, q2, q3 := r.columns()
+	_, p2, p1, p0, q0, q1, q2, _ := r.columns()
 	p1, p0, q0, q1, ok := normalLuma(p2, p1, p0, q0, q1, q2, alpha, beta, limit)
-	if ok {
-		r.setColumns(p3, p2, p1, p0, q0, q1, q2, q3)
+	if !ok {
+		archsimd.ClearAVXUpperBits()
+		return
 	}
+	// Only the four columns next to the edge have changed.
+	a, b := p1.Or(p0.ShiftAllLeft(8)), q0.Or(q1.ShiftAllLeft(8))
+	var t [16]uint32
+	a.InterleaveLoGrouped(b).AsUint32x8().StoreArray((*[8]uint32)(t[:]))
+	a.InterleaveHiGrouped(b).AsUint32x8().StoreArray((*[8]uint32)(t[8:]))
 	archsimd.ClearAVXUpperBits()
-	if ok {
-		r.store(s, along)
+	for y := range 4 {
+		q := unsafe.Add(s, y*along+2)
+		binary.LittleEndian.PutUint32(line4(q, 0)[:], t[y])
+		binary.LittleEndian.PutUint32(line4(q, 4*along)[:], t[8+y])
+		q = unsafe.Add(q, 8*along)
+		binary.LittleEndian.PutUint32(line4(q, 0)[:], t[4+y])
+		binary.LittleEndian.PutUint32(line4(q, 4*along)[:], t[12+y])
 	}
 }
 
@@ -819,3 +831,69 @@ func strongChromaVector(p []uint8, at, across, along, n int, alpha, beta int32) 
 	put2(s, across, across, 8, p0, q0)
 	archsimd.ClearAVXUpperBits()
 }
+
+var (
+	groupColumns = laneMask(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15)
+	limitAcross  = laneMask(0, 1, 0, 1, 2, 3, 2, 3, 4, 5, 4, 5, 6, 7, 6, 7)
+	limitDown    = [32]int8{
+		0, 1, 0, 1, 2, 3, 2, 3, 0, 1, 0, 1, 2, 3, 2, 3,
+		4, 5, 4, 5, 6, 7, 6, 7, 4, 5, 4, 5, 6, 7, 6, 7,
+	}
+)
+
+func chromaPairVector(u, v []uint8, at, across, along int, alpha, beta int32, tc *[4]int32, top int32) {
+	if along == 1 {
+		s, t := span(u, at-2*across, across, 8, 4), span(v, at-2*across, across, 8, 4)
+		load := func(o int) i16 {
+			a := archsimd.BroadcastUint64x2(binary.LittleEndian.Uint64(line8(s, o)[:]))
+			b := archsimd.BroadcastUint64x2(binary.LittleEndian.Uint64(line8(t, o)[:]))
+			return a.InterleaveLo(b).ReshapeToUint8s().ExtendToUint16().BitsToInt16()
+		}
+		p0, q0 := chroma16(load(0), load(across), load(2*across), load(3*across), alpha, beta, tc, &limitAcross)
+		var r [4]uint64
+		p0.Or(q0.ShiftAllLeft(8)).AsUint8x32().PermuteOrZeroGrouped(mask(&evenOdd)).ReshapeToUint64s().StoreArray(&r)
+		archsimd.ClearAVXUpperBits()
+		binary.LittleEndian.PutUint64(line8(s, across)[:], r[0])
+		binary.LittleEndian.PutUint64(line8(s, 2*across)[:], r[1])
+		binary.LittleEndian.PutUint64(line8(t, across)[:], r[2])
+		binary.LittleEndian.PutUint64(line8(t, 2*across)[:], r[3])
+		return
+	}
+	// Lines 0 to 3 of both planes, then 4 to 7.
+	load := func(p []uint8) i32 {
+		s := span(p, at-2, along, 4, 8)
+		var r [4]uint64
+		for i := range &r {
+			o := 2 * i * along
+			r[i] = uint64(binary.LittleEndian.Uint32(line4(s, o)[:])) | uint64(binary.LittleEndian.Uint32(line4(s, o+along)[:]))<<32
+		}
+		return archsimd.LoadUint64x4Array(&r).ReshapeToUint8s().PermuteOrZeroGrouped(mask(&groupColumns)).AsInt32x8()
+	}
+	a, b := load(u), load(v)
+	p, q := a.InterleaveLoGrouped(b).AsUint8x32(), a.InterleaveHiGrouped(b).AsUint8x32()
+	lo, hi := mask(&spreadLo), mask(&spreadHi)
+	p0, q0 := chroma16(p.PermuteOrZeroGrouped(lo).AsInt16x16(), p.PermuteOrZeroGrouped(hi).AsInt16x16(),
+		q.PermuteOrZeroGrouped(lo).AsInt16x16(), q.PermuteOrZeroGrouped(hi).AsInt16x16(), alpha, beta, tc, &limitDown)
+	var r [4]uint64
+	p0.Or(q0.ShiftAllLeft(8)).ToBits().ReshapeToUint64s().StoreArray(&r)
+	archsimd.ClearAVXUpperBits()
+	s, t := span(u, at-1, along, 2, 8), span(v, at-1, along, 2, 8)
+	for i := range 4 {
+		o, k := i*along, 16*i&63
+		binary.LittleEndian.PutUint16((*[2]uint8)(unsafe.Add(s, o))[:], uint16(r[0]>>k))
+		binary.LittleEndian.PutUint16((*[2]uint8)(unsafe.Add(t, o))[:], uint16(r[1]>>k))
+		o += 4 * along
+		binary.LittleEndian.PutUint16((*[2]uint8)(unsafe.Add(s, o))[:], uint16(r[2]>>k))
+		binary.LittleEndian.PutUint16((*[2]uint8)(unsafe.Add(t, o))[:], uint16(r[3]>>k))
+	}
+}
+
+func chroma16(p1, p0, q0, q1 i16, alpha, beta int32, tc *[4]int32, lanes *[32]int8) (i16, i16) {
+	if tc == nil {
+		return strongChroma8(p1, p0, q0, q1, alpha, beta)
+	}
+	return normalChroma(p1, p0, q0, q1, alpha, beta, limits(tc, lanes))
+}
+
+// evenOdd takes the first bytes of all pairs, then the second ones.
+var evenOdd = laneMask(0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15)

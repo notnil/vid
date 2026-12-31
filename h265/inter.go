@@ -15,7 +15,7 @@ func (r *recon[T]) inter(w *worker, x, y, pw, ph int, m *motion) {
 // interTo writes the prediction for a block to other planes.
 func (r *recon[T]) interTo(w *worker, to *[3][]T, strides *[3]int, x, y, pw, ph int, m *motion) {
 	s, h := w.sps, w.s.header
-	var pics [2][3][]T
+	var pics [2]*[3][]T
 	for l, ref := range m.ref {
 		if ref >= 0 {
 			pic := h.lists[l][ref&15]
@@ -112,7 +112,7 @@ func (r *recon[T]) locate(w *worker, src []T, x, y, bw, bh, c int, v mv) (from [
 }
 
 // interWide is inter for one plane with samples of more than 12 bits.
-func (r *recon[T]) interWide(w *worker, dst []T, stride, x, y, bw, bh, c int, m *motion, pics *[2][3][]T) {
+func (r *recon[T]) interWide(w *worker, dst []T, stride, x, y, bw, bh, c int, m *motion, pics *[2]*[3][]T) {
 	h := w.s.header
 	depth := w.sps.depth[min(c, 1)]
 	top := int32(1)<<depth - 1

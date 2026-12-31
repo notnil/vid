@@ -3,7 +3,6 @@
 package vp9
 
 import (
-	"encoding/binary"
 	"simd/archsimd"
 )
 
@@ -137,111 +136,14 @@ func (e *edgeLines) apply(t *thresholds, wide bool) int {
 	return 7
 }
 
-func edgeBytes(p []uint8, o, stride int, across bool, a, b *run, depth int) {
-	var e edgeLines
-	var t thresholds
-	t.set(a, b, depth)
-	wide := a.width|b.width >= 16
-	if across {
-		from, to := 4, 12
-		if wide {
-			from, to = 0, 16
-		}
-		for i := from; i < to; i++ {
-			e.at[i&15] = widen(bytesAt(p, o+(i-8)*stride))
-		}
-		n := e.apply(&t, wide)
-		if n == 7 {
-			store2(e.at[1], e.at[2], bytesAt(p, o-7*stride), bytesAt(p, o-6*stride))
-			store2(e.at[3], e.at[4], bytesAt(p, o-5*stride), bytesAt(p, o-4*stride))
-			store2(e.at[11], e.at[12], bytesAt(p, o+3*stride), bytesAt(p, o+4*stride))
-			store2(e.at[13], e.at[14], bytesAt(p, o+5*stride), bytesAt(p, o+6*stride))
-		}
-		if n >= 3 {
-			store2(e.at[5], e.at[10], bytesAt(p, o-3*stride), bytesAt(p, o+2*stride))
-		}
-		if n > 0 {
-			store2(e.at[6], e.at[7], bytesAt(p, o-2*stride), bytesAt(p, o-stride))
-			store2(e.at[8], e.at[9], bytesAt(p, o), bytesAt(p, o+stride))
-		}
-		archsimd.ClearAVXUpperBits()
-		return
-	}
-	if !wide {
-		e.loadColumns(p, o-4, stride, 4)
-		if e.apply(&t, false) > 0 {
-			e.storeColumns(p, o-4, stride, 4)
-		}
-		archsimd.ClearAVXUpperBits()
-		return
-	}
-	e.loadColumns(p, o-8, stride, 0)
-	e.loadColumns(p, o, stride, 8)
-	switch n := e.apply(&t, true); {
-	case n > 3:
-		e.storeColumns(p, o-8, stride, 0)
-		e.storeColumns(p, o, stride, 8)
-	case n > 0:
-		e.storeColumns(p, o-4, stride, 4)
-	}
-	archsimd.ClearAVXUpperBits()
-}
-
-var (
-	spreadLo = laneMask(0, -1, 1, -1, 2, -1, 3, -1, 4, -1, 5, -1, 6, -1, 7, -1)
-	spreadHi = laneMask(8, -1, 9, -1, 10, -1, 11, -1, 12, -1, 13, -1, 14, -1, 15, -1)
-	pairs    = laneMask(0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15)
-)
-
-// loadColumns turns 8 columns of 16 rows into lines, the first of them at i.
-func (e *edgeLines) loadColumns(p []uint8, o, stride, i int) {
-	// Rows y and y+8 share a register. The columns merge in three rounds.
-	alternate := mask(&pairs)
-	load := func(y int) i16 {
-		two := func(y int) archsimd.Uint64x4 {
-			return u8{}.SetLo(archsimd.LoadUint8x16Array(bytesAt(p, o+y*stride))).SetHi(archsimd.LoadUint8x16Array(bytesAt(p, o+(y+8)*stride))).ReshapeToUint64s()
-		}
-		return two(y).InterleaveLoGrouped(two(y + 1)).ReshapeToUint8s().PermuteOrZeroGrouped(alternate).AsInt16x16()
-	}
-	a0, a1, a2, a3 := load(0), load(2), load(4), load(6)
-	b0, b1 := a0.InterleaveLoGrouped(a1).AsInt32x8(), a0.InterleaveHiGrouped(a1).AsInt32x8()
-	b2, b3 := a2.InterleaveLoGrouped(a3).AsInt32x8(), a2.InterleaveHiGrouped(a3).AsInt32x8()
-	lo, hi := mask(&spreadLo), mask(&spreadHi)
-	l := (*[8]i16)(e.at[i:])
-	split := func(i int, v i32) {
-		w := v.AsUint8x32()
-		l[i&7] = w.PermuteOrZeroGrouped(lo).AsInt16x16()
-		l[(i+1)&7] = w.PermuteOrZeroGrouped(hi).AsInt16x16()
-	}
-	split(0, b0.InterleaveLoGrouped(b2))
-	split(2, b0.InterleaveHiGrouped(b2))
-	split(4, b1.InterleaveLoGrouped(b3))
-	split(6, b1.InterleaveHiGrouped(b3))
-}
-
-// storeColumns is the reverse of loadColumns.
-func (e *edgeLines) storeColumns(p []uint8, o, stride, i int) {
-	l := (*[8]i16)(e.at[i:])
-	join := func(i int) i16 { return l[i&7].Or(l[(i+1)&7].ShiftAllLeft(8)) }
-	k0, k1, k2, k3 := join(0), join(2), join(4), join(6)
-	m0, m1 := k0.InterleaveLoGrouped(k1).AsInt32x8(), k0.InterleaveHiGrouped(k1).AsInt32x8()
-	m2, m3 := k2.InterleaveLoGrouped(k3).AsInt32x8(), k2.InterleaveHiGrouped(k3).AsInt32x8()
-	var rows [4][4]uint64
-	m0.InterleaveLoGrouped(m2).AsUint64x4().StoreArray(&rows[0])
-	m0.InterleaveHiGrouped(m2).AsUint64x4().StoreArray(&rows[1])
-	m1.InterleaveLoGrouped(m3).AsUint64x4().StoreArray(&rows[2])
-	m1.InterleaveHiGrouped(m3).AsUint64x4().StoreArray(&rows[3])
-	for y := range &rows {
-		r := &rows[y]
-		at := o + 2*y*stride
-		binary.LittleEndian.PutUint64(p[at:], r[0])
-		binary.LittleEndian.PutUint64(p[at+stride:], r[1])
-		binary.LittleEndian.PutUint64(p[at+8*stride:], r[2])
-		binary.LittleEndian.PutUint64(p[at+9*stride:], r[3])
+func edgeWords(p, q []uint16, o, o2, stride int, across bool, runs *[4]run, n, second, depth int) {
+	edgeTwo(p, o, stride, across, &runs[0], &runs[1], depth)
+	if n == 4 {
+		edgeTwo(q, o2, stride, across, &runs[second&2], &runs[second&2+1], depth)
 	}
 }
 
-func edgeWords(p []uint16, o, stride int, across bool, a, b *run, depth int) {
+func edgeTwo(p []uint16, o, stride int, across bool, a, b *run, depth int) {
 	var e edgeLines
 	var t thresholds
 	t.set(a, b, depth)

@@ -82,10 +82,20 @@ func (c *recon[T]) deblockMB(w *worker) {
 	if c.ch > 0 {
 		planes = 3
 	}
+	// Both chroma planes together where their quantizers agree.
+	same := func(mb int) bool { return mb < 0 || w.mbs[mb].qpc[0] == w.mbs[mb].qpc[1] }
+	pair := c.cw == 8 && c.ch == 8 && !mixed && !twice && m.qpc[0] == m.qpc[1] && same(left) && same(up)
+	if pair {
+		planes = 2
+	}
 	for p := range planes {
 		o, stride := c.origin(w, p)
 		px := c.p[p]
+		var second []T
 		chroma := p > 0
+		if chroma && pair {
+			second = c.p[2]
+		}
 		qp := int(m.qp)
 		of := func(mb int) int { return int(w.mbs[mb].qp) }
 		bw, bh := 16, 16
@@ -100,12 +110,12 @@ func (c *recon[T]) deblockMB(w *worker) {
 			if mixed {
 				c.mixedEdge(w, p, o, stride, small, qp, of)
 			} else if bs[0][0] != 0 {
-				c.edges(w, px, o, 1, stride, bh, bs[0][0], (qp+of(left)+1)>>1, p, small)
+				c.edges(w, px, second, o, 1, stride, bh, bs[0][0], (qp+of(left)+1)>>1, p, small)
 			}
 		}
 		for e := 1; e < bw/4; e++ {
 			if b := bs[0][e*4*4/bw&3]; b != 0 && (!skip || e&1 == 0) {
-				c.edges(w, px, o+4*e, 1, stride, bh, b, qp, p, small)
+				c.edges(w, px, second, o+4*e, 1, stride, bh, b, qp, p, small)
 			}
 		}
 		if up >= 0 {
@@ -115,23 +125,32 @@ func (c *recon[T]) deblockMB(w *worker) {
 				for f := range 2 {
 					q := (qp + of(up-w.mbw+f*w.mbw) + 1) >> 1
 					if b := w.topStrength(m, up-w.mbw+f*w.mbw); b != 0 {
-						c.edges(w, px, o+f*stride, 2*stride, 1, bw, b, q, p, small)
+						c.edges(w, px, second, o+f*stride, 2*stride, 1, bw, b, q, p, small)
 					}
 				}
 			} else if bs[1][0] != 0 {
-				c.edges(w, px, o, stride, 1, bw, bs[1][0], (qp+of(up)+1)>>1, p, small)
+				c.edges(w, px, second, o, stride, 1, bw, bs[1][0], (qp+of(up)+1)>>1, p, small)
 			}
 		}
 		for e := 1; e < bh/4; e++ {
 			if b := bs[1][e*4*4/bh&3]; b != 0 && (!skip || e&1 == 0) {
-				c.edges(w, px, o+4*e*stride, stride, 1, bw, b, qp, p, small)
+				c.edges(w, px, second, o+4*e*stride, stride, 1, bw, b, qp, p, small)
 			}
 		}
 	}
 }
 
-// edges filters n lines along one edge.
-func (c *recon[T]) edges(w *worker, px []T, at, across, along, n int, bs uint32, qp, p int, small bool) {
+// limitTable has the limits by strength, negative for none.
+var limitTable = func() (t [52][4]int8) {
+	for i := range t {
+		r := &tc0Table[i]
+		t[i] = [4]int8{-1, int8(r[0]), int8(r[1]), int8(r[2])}
+	}
+	return
+}()
+
+// edges filters n lines along one edge, also in a second plane if there is one.
+func (c *recon[T]) edges(w *worker, px, second []T, at, across, along, n int, bs uint32, qp, p int, small bool) {
 	a := min(max(qp+w.s.alpha, 0), 51)
 	b := min(max(qp+w.s.beta, 0), 51)
 	depth := uint(c.depth[min(p, 1)] - 8)
@@ -140,7 +159,9 @@ func (c *recon[T]) edges(w *worker, px []T, at, across, along, n int, bs uint32,
 		return
 	}
 	if bs&0xFF == 4 {
-		if small {
+		if second != nil {
+			c.chromaPair(px, second, at, across, along, alpha, beta, nil, c.top[1])
+		} else if small {
 			c.strongChroma(px, at, across, along, n, alpha, beta)
 		} else {
 			c.strongLuma(px, at, across, along, n, alpha, beta)
@@ -148,16 +169,15 @@ func (c *recon[T]) edges(w *worker, px []T, at, across, along, n int, bs uint32,
 		return
 	}
 	tc := &c.limits
-	row := &tc0Table[a]
+	row := &limitTable[a]
 	for i := range tc {
-		tc[i] = -1
-		if s := bs & 3; s > 0 {
-			tc[i] = int32(row[s-1]) << depth
-		}
+		tc[i] = int32(row[bs&3]) << depth
 		bs >>= 8
 	}
 	top := c.top[min(p, 1)]
-	if small {
+	if second != nil {
+		c.chromaPair(px, second, at, across, along, alpha, beta, tc, top)
+	} else if small {
 		c.edgeChroma(px, at, across, along, n/4, alpha, beta, tc, top)
 	} else {
 		c.edgeLuma(px, at, across, along, n/4, alpha, beta, tc, top)
@@ -331,5 +351,5 @@ func (c *recon[T]) lineEdge(w *worker, px []T, at int, b uint8, qp, p int, small
 	if b == 4 {
 		n = 1
 	}
-	c.edges(w, px, at, 1, 0, n, uint32(b), qp, p, small)
+	c.edges(w, px, nil, at, 1, 0, n, uint32(b), qp, p, small)
 }

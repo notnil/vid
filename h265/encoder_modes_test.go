@@ -69,11 +69,11 @@ func TestEncodeSame(t *testing.T) {
 		want string
 	}{
 		{EncoderOptions{Effort: 1}, "c1944316a6d571dc"},
-		{EncoderOptions{Effort: 5}, "1278e5f4ab604d3c"},
+		{EncoderOptions{Effort: 5}, "bd1ba9298a41acd0"},
 		{EncoderOptions{Effort: 8, Quality: 14}, "60e151e42e59f112"},
 		{EncoderOptions{Effort: 4, Bitrate: 300_000, RateNum: 25, RateDen: 1}, "db42b8b64efca419"},
 		{EncoderOptions{Effort: 3, Width: 400}, "f5b46b649dd34f6c"},
-		{EncoderOptions{Effort: 5, Width: 400, LowLatency: true}, "3bd032d3e3c6cd94"},
+		{EncoderOptions{Effort: 5, Width: 400, LowLatency: true}, "b9ab240a86e20d2b"},
 	} {
 		frames := small
 		if o.Width > 0 {

@@ -26,6 +26,9 @@ type kernels[T sample] struct {
 	edgeChroma   func(p []T, at, across, along, seg int, alpha, beta int32, tc *[4]int32, top int32)
 	strongLuma   func(p []T, at, across, along, n int, alpha, beta int32)
 	strongChroma func(p []T, at, across, along, n int, alpha, beta int32)
+	// chromaPair filters eight lines of both chroma planes, with the strong
+	// filter if tc is nil.
+	chromaPair func(u, v []T, at, across, along int, alpha, beta int32, tc *[4]int32, top int32)
 }
 
 func newKernels[T sample]() kernels[T] {
@@ -42,6 +45,7 @@ func newKernels[T sample]() kernels[T] {
 		edgeChroma:   edgeChromaScalar[T],
 		strongLuma:   strongLumaScalar[T],
 		strongChroma: strongChromaScalar[T],
+		chromaPair:   chromaPairScalar[T],
 	}
 	if k8, ok := any(&k).(*kernels[uint8]); ok {
 		vectorize(k8)
@@ -246,6 +250,16 @@ func edgeChromaScalar[T sample](p []T, at, across, along, seg int, alpha, beta i
 		d := clip(((q0-p0)*4+p1-q1+4)>>3, -limit-1, limit+1)
 		p[q-across] = T(clip(p0+d, 0, top))
 		p[q] = T(clip(q0-d, 0, top))
+	}
+}
+
+func chromaPairScalar[T sample](u, v []T, at, across, along int, alpha, beta int32, tc *[4]int32, top int32) {
+	for _, p := range [2][]T{u, v} {
+		if tc == nil {
+			strongChromaScalar(p, at, across, along, 8, alpha, beta)
+		} else {
+			edgeChromaScalar(p, at, across, along, 2, alpha, beta, tc, top)
+		}
 	}
 }
 

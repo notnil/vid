@@ -139,6 +139,10 @@ func reachOf(taps int) int {
 var firstOnly = [4][16]int16{1: firstLanes[2], 2: firstLanes[3], 3: {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}}
 
 func filterRowsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
+	if bytewise[T]() {
+		filterRowsBytes(asBytes(pix), o, st, n, taps, l)
+		return
+	}
 	reach := reachOf(taps)
 	keep := max(reach-1, 2)
 	var v [14]i16
@@ -171,6 +175,10 @@ func filterRowsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
 // filterColsVector filters n lines, a multiple of four, across a vertical
 // edge.
 func filterColsVector[T sample](pix []T, o, st, n, taps int, l *limits) {
+	if bytewise[T]() {
+		filterColsBytes(asBytes(pix), o, st, n, taps, l)
+		return
+	}
 	reach := reachOf(taps)
 	for n > 0 {
 		m := 16
@@ -731,4 +739,8 @@ func sgrMixVector[T sample](dst, src []T, t0, t1 []int32, w0, w1, maxv int32) {
 	if x < len(dst) {
 		sgrMix(dst[x:], src[x:], t0[x:], t1[x:], w0, w1, maxv)
 	}
+}
+
+func asBytes[T sample](p []T) []uint8 {
+	return unsafe.Slice((*uint8)(unsafe.Pointer(unsafe.SliceData(p))), len(p))
 }

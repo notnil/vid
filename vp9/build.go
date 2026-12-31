@@ -70,11 +70,13 @@ func (b *builder[T]) build(j *job) {
 	b.j, b.pix = nil, [3][]T{}
 }
 
-func planesOf[T sample](p *picture) [3][]T {
+func planesOf[T sample](p *picture) [3][]T { return *planesIn[T](p) }
+
+func planesIn[T sample](p *picture) *[3][]T {
 	if q, ok := any(&p.p8).(*[3][]T); ok {
-		return *q
+		return q
 	}
-	return *any(&p.p16).(*[3][]T)
+	return any(&p.p16).(*[3][]T)
 }
 
 func (p *picture) shiftY(c int) int {

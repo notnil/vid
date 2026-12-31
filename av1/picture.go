@@ -121,13 +121,20 @@ func planesOf[T sample](p *picture) (pl [3]plane[T]) {
 	return
 }
 
-func planeOf[T sample](p *picture, c int) plane[T] {
+func planeOf[T sample](p *picture, c int) (pl plane[T]) {
+	setPlane(&pl, p, c)
+	return pl
+}
+
+// setPlane is planeOf without a copy of the whole, which would stall.
+func setPlane[T sample](pl *plane[T], p *picture, c int) {
 	q, ok := any(&p.p8).(*[3][]T)
 	if !ok {
 		q = any(&p.p16).(*[3][]T)
 	}
 	sx, sy := subOf(c, p.ssx), subOf(c, p.ssy)
-	return plane[T]{q[c], p.stride[c], (p.w + sx) >> sx, (p.h.h + sy) >> sy}
+	pl.pix, pl.stride = q[c], p.stride[c]
+	pl.w, pl.h = (p.w+sx)>>sx, (p.h.h+sy)>>sy
 }
 
 func (p *picture) image() image.Image {

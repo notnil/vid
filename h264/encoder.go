@@ -66,9 +66,9 @@ var efforts = [10]tuning{
 	4: {refs: 2, noise: 1, span: 8, half: 2, quarter: 2, small: true, bframes: 3, ahead: 30},
 	5: {refs: 2, noise: 1, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
 	6: {refs: 3, noise: 1, span: 8, half: 2, quarter: 2, small: true, rate: 1, trellis: 1, bframes: 3, ahead: 40},
-	7: {refs: 4, span: 12, half: 2, quarter: 3, small: true, rate: 2, trellis: 2, bframes: 3, ahead: 50},
-	8: {refs: 6, span: 16, half: 3, quarter: 3, small: true, rate: 3, trellis: 2, bframes: 3, ahead: 60},
-	9: {refs: 12, span: 24, half: 4, quarter: 4, small: true, rate: 4, trellis: 2, bframes: 3, ahead: 60},
+	7: {refs: 4, span: 12, half: 2, quarter: 3, small: true, rate: 2, trellis: 2, thorough: true, bframes: 3, ahead: 50},
+	8: {refs: 6, span: 16, half: 3, quarter: 3, small: true, rate: 3, trellis: 2, thorough: true, bframes: 3, ahead: 60},
+	9: {refs: 12, span: 24, half: 4, quarter: 4, small: true, rate: 4, trellis: 2, thorough: true, bframes: 3, ahead: 60},
 }
 
 // Encoder is an H.264 encoder for the High profile with 4:2:0 color and eight

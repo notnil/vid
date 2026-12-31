@@ -3,6 +3,7 @@ package h264
 import (
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -109,6 +110,18 @@ func TestKernels(t *testing.T) {
 			fast.strongChroma(a, at, d[0], d[1], 8, alpha, beta)
 			strongChromaScalar(b, at, d[0], d[1], 8, alpha, beta)
 			check("strongChroma", d, alpha, beta)
+			for _, tc := range []*[4]int32{&tc, nil} {
+				fillRandom(true)
+				a2, b2 := slices.Clone(a), slices.Clone(b)
+				slices.Reverse(a2)
+				slices.Reverse(b2)
+				fast.chromaPair(a, a2, at, d[0], d[1], alpha, beta, tc, 255)
+				chromaPairScalar(b, b2, at, d[0], d[1], alpha, beta, tc, 255)
+				check("chromaPair", d, alpha, beta, tc)
+				copy(a, a2)
+				copy(b, b2)
+				check("chromaPair, second plane", d, alpha, beta, tc)
+			}
 		}
 	}
 }

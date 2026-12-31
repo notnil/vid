@@ -12,7 +12,7 @@ type kernels[T sample] struct {
 	// across and down run a filter over the samples at src[o].
 	across, down func(dst []T, ds int, src []T, o, stride, w, h int, taps *[8]int16, limit int32)
 	average      func(dst []T, ds int, src []T, ss, w, h int)
-	edge         func(p []T, o, stride int, across bool, a, b *run, depth int)
+	edge         func(p, q []T, o, o2, stride int, across bool, runs *[4]run, n, second, depth int)
 }
 
 func scalarKernels[T sample]() kernels[T] {
@@ -76,6 +76,7 @@ func (b *builder[T]) predictInter(k *block) {
 	j := b.j
 	p := j.p
 	taps := filters[k.filter&3]
+	var src reference[T]
 	for i, ref := range k.ref {
 		if ref <= refIntra {
 			break
@@ -101,10 +102,12 @@ func (b *builder[T]) predictInter(k *block) {
 			low = 8*(int(k.y)+int(unitsHigh[k.size])) + low>>3 + 12
 			r.Wait(max(low, 1))
 		}
-		from := planesOf[T](r)
+		from := planesIn[T](r)
 		for c := range 3 {
 			ssx, ssy := p.shiftX(c), p.shiftY(c)
-			src := reference[T]{from[c], r.stride[c], (r.w + ssx) >> ssx, (r.h + ssy) >> ssy}
+			// Field by field, as copies of the whole would stall.
+			src.p, src.stride = from[c], r.stride[c]
+			src.w, src.h = (r.w+ssx)>>ssx, (r.h+ssy)>>ssy
 			px, py := int(k.x)*8>>ssx, int(k.y)*8>>ssy
 			if s.on {
 				b.predictScaled(k, c, i, &src, s, taps)
@@ -192,7 +195,9 @@ func (b *builder[T]) predict(dst []T, ds int, r *reference[T], x, y, w, h, vx, v
 	x, y = x+vx>>4, y+vy>>4
 	vx, vy = vx&15, vy&15
 	src, o, stride := r.p, y*r.stride+x, r.stride
-	if x < 3 || y < 3 || x+w+4 > r.w || y+h+4 > r.h {
+	// Without a filter in a direction no samples around the block matter.
+	ax, ay := min(vx, 1), min(vy, 1)
+	if x < 3*ax || y < 3*ay || x+w+4*ax > r.w || y+h+4*ay > r.h {
 		b.extend(r, x-3, y-3, w+7, h+7)
 		src, o, stride = b.edge[:], 3*edgeStride+3, edgeStride
 	}

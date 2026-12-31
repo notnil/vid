@@ -2,6 +2,7 @@ package h265
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/notnil/vid/internal/fdct"
 )
@@ -382,28 +383,40 @@ func (q *quantScratch) quantize(p *prices, co []float32, lg, c, scan int, step, 
 
 func magnitude(v float32) float32 { return math.Float32frombits(math.Float32bits(v) &^ (1 << 31)) }
 
+// occupied returns bits for the levels that are not zero, and for the odd ones.
+func occupied(v *[16]int16) (some, odd uint32) {
+	const ones, rest = 0x0001000100010001, 0x7FFF7FFF7FFF7FFF
+	for i := range 4 {
+		q := (*[4]int16)(v[4*i:])
+		p := uint64(uint16(q[0])) | uint64(uint16(q[1]))<<16 | uint64(uint16(q[2]))<<32 | uint64(uint16(q[3]))<<48
+		// The last bit of each level, and whether any bit is set.
+		a := p & ones
+		b := ((p&rest + rest) | p) >> 15 & ones
+		// The product puts the four bits next to each other.
+		const gather = 1<<48 | 1<<33 | 1<<18 | 1<<3
+		odd |= uint32(a*gather>>48&15) << (4 * uint(i))
+		some |= uint32(b*gather>>48&15) << (4 * uint(i))
+	}
+	return some, odd
+}
+
 // hide makes the parity of the levels in each group tell the sign of the first
 // one, where the format asks for that, and returns the change of the cost.
 func (q *quantScratch) hide(p *prices, co []float32, order []uint16, last, ch int, step, inv float32) float32 {
 	total, small := float32(0), 0.25*step
 	for i := last >> 4; i >= 0; i-- {
 		out := (*[16]int16)(q.out[16*i:])
-		lo, hi, sum := -1, 0, 0
 		top := min(15, last-16*i)
-		for k := range top + 1 {
-			if v := out[k]; v != 0 {
-				if lo < 0 {
-					lo = k
-				}
-				hi = k
-				sum += int(v)
-			}
+		some, odd := occupied(out)
+		if some &= 0xFFFF >> uint(15-top); some == 0 {
+			continue
 		}
-		if lo < 0 || hi-lo <= 3 {
+		lo, hi := bits.TrailingZeros32(some), bits.Len32(some)-1
+		if hi-lo <= 3 {
 			continue
 		}
 		total--
-		if (sum&1 != 0) == (out[lo] < 0) {
+		if (bits.OnesCount32(odd&some)&1 != 0) == (out[lo] < 0) {
 			continue
 		}
 		g1 := &p.bin[ctxGreater1+16*ch+1]

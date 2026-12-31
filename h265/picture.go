@@ -155,12 +155,9 @@ func (p *picture) image() image.Image {
 // sample is the type of a sample in memory.
 type sample interface{ uint8 | uint16 }
 
-func planes[T sample](p *picture) (t [3][]T) {
-	switch v := any(&t).(type) {
-	case *[3][]uint8:
-		*v = p.p8
-	case *[3][]uint16:
-		*v = p.p16
+func planes[T sample](p *picture) *[3][]T {
+	if t, ok := any(&p.p8).(*[3][]T); ok {
+		return t
 	}
-	return t
+	return any(&p.p16).(*[3][]T)
 }

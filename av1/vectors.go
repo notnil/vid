@@ -251,16 +251,28 @@ type mvStack struct {
 	isNew  bool
 }
 
-func (s *mvStack) put(a, b mv, weight int) {
-	for i := range s.c[:s.n] {
-		if c := &s.c[i]; c.mv[0] == a && c.mv[1] == b {
+// pairBits returns two vectors as one number, the first of them in its lower
+// half, which is quick to compare. The compiler makes one load of it.
+func pairBits(m *[2]mv) uint64 {
+	return uint64(uint16(m[0].y)) | uint64(uint16(m[0].x))<<16 | uint64(uint16(m[1].y))<<32 | uint64(uint16(m[1].x))<<48
+}
+
+func bitsPair(m uint64) [2]mv {
+	return [2]mv{{int16(m), int16(m >> 16)}, {int16(m >> 32), int16(m >> 48)}}
+}
+
+func (s *mvStack) put(m uint64, weight int) {
+	n := s.n & 15
+	for i := range s.c[:min(n, len(s.c))] {
+		if c := &s.c[i]; pairBits(&c.mv) == m {
 			c.weight += weight
 			return
 		}
 	}
-	if s.n < len(s.c) {
-		c := &s.c[s.n]
-		c.mv[0], c.mv[1], c.weight = a, b, weight
+	if n < len(s.c) {
+		c := &s.c[n]
+		c.mv = bitsPair(m)
+		c.weight = weight
 		s.n++
 	}
 }
@@ -270,36 +282,31 @@ func (s *mvStack) add(b *refBlock, weight int) {
 	if b.mv[0] == noMV {
 		return
 	}
-	var m0, m1 mv
+	m := pairBits(&b.mv)
 	if s.ref[1] < 0 {
 		switch s.ref[0] {
 		case b.ref[0]:
-			m0 = b.mv[0]
+			m = uint64(uint32(m))
 		case b.ref[1]:
-			m0 = b.mv[1]
+			m >>= 32
 		default:
 			return
 		}
-		if b.flags&refGlobal != 0 && s.global[0] != noMV {
-			m0 = s.global[0]
+	} else if b.ref[0] != s.ref[0] || b.ref[1] != s.ref[1] {
+		return
+	}
+	if b.flags&refGlobal != 0 {
+		g := pairBits(&s.global)
+		if s.global[0] != noMV {
+			m = m>>32<<32 | uint64(uint32(g))
 		}
-	} else {
-		if b.ref[0] != s.ref[0] || b.ref[1] != s.ref[1] {
-			return
-		}
-		m0, m1 = b.mv[0], b.mv[1]
-		if b.flags&refGlobal != 0 {
-			if g := s.global[0]; g != noMV {
-				m0 = g
-			}
-			if g := s.global[1]; g != noMV {
-				m1 = g
-			}
+		if s.global[1] != noMV {
+			m = uint64(uint32(m)) | g>>32<<32
 		}
 	}
 	s.hit = true
 	s.isNew = s.isNew || b.flags&refNew != 0
-	s.put(m0, m1, weight)
+	s.put(m, weight)
 }
 
 // line scans n of size units along a row (axis 0) or column (axis 1) and
@@ -327,16 +334,14 @@ func (s *mvStack) line(grid []refBlock, o, step, axis, size, n, limit, minStep i
 	}
 }
 
+// sort puts the candidates with the largest weights first.
 func (s *mvStack) sort(from, to int) {
-	for end := to; end > from; {
-		last := from
-		for i := from + 1; i < end; i++ {
-			if s.c[i-1].weight < s.c[i].weight {
-				s.c[i-1], s.c[i] = s.c[i], s.c[i-1]
-				last = i
-			}
+	for i := from + 1; i < to; i++ {
+		c, j := s.c[i&7], i
+		for ; j > from && s.c[(j-1)&7].weight < c.weight; j-- {
+			s.c[j&7] = s.c[(j-1)&7]
 		}
-		end = last
+		s.c[j&7] = c
 	}
 }
 
@@ -345,15 +350,20 @@ func (s *mvStack) addTemporal(d *job, b *temporal, weight int) (mv, bool) {
 	if b.ref == 0 {
 		return mv{}, false
 	}
-	var m [2]mv
+	var pair uint64
+	var first mv
 	for i, r := range s.ref {
 		if r > 0 {
-			m[i] = scaleMV(b.mv, d.motion.dist[r], int(b.ref))
-			d.h.round(&m[i])
+			m := scaleMV(b.mv, d.motion.dist[r&7], int(b.ref))
+			d.h.round(&m)
+			pair |= (uint64(uint16(m.y)) | uint64(uint16(m.x))<<16) << (32 * i & 63)
+			if i == 0 {
+				first = m
+			}
 		}
 	}
-	s.put(m[0], m[1], weight)
-	return m[0], true
+	s.put(pair, weight)
+	return first, true
 }
 
 // findMVs collects candidates for the vectors of the block at the current

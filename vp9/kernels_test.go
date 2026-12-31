@@ -101,7 +101,7 @@ func testEdges[T sample](t *testing.T, depth int) {
 	h.loop.sharpness = rnd.IntN(8)
 	f.prepare(&h)
 	for range 50000 {
-		a := make([]T, stride*32)
+		a := make([]T, stride*48)
 		// Smooth samples with some noise, so that all filters are in use.
 		noise, step := 1+rnd.IntN(8)<<(depth-8), rnd.IntN(3)<<(depth-8)
 		base := rnd.IntN(limit + 1)
@@ -110,14 +110,24 @@ func testEdges[T sample](t *testing.T, depth int) {
 		}
 		b := slices.Clone(a)
 		widths := [4]uint8{0, 4, 8, 16}
-		r := run{widths[rnd.IntN(4)], f.limits[1+rnd.IntN(63)]}
-		s := run{widths[rnd.IntN(4)], f.limits[1+rnd.IntN(63)]}
+		var r [4]run
+		for i := range r {
+			r[i] = run{widths[rnd.IntN(4)], f.limits[1+rnd.IntN(63)]}
+			if i > 0 && rnd.IntN(2) > 0 {
+				r[i] = r[0]
+			}
+		}
 		across := rnd.IntN(2) > 0
 		o := 8*stride + 8
-		scalar.edge(a, o, stride, across, &r, &s, depth)
-		vector.edge(b, o, stride, across, &r, &s, depth)
+		o2 := o + 16
+		if !across {
+			o2 = o + 16*stride
+		}
+		n, second := 2+2*rnd.IntN(2), 2*rnd.IntN(2)
+		scalar.edge(a, a, o, o2, stride, across, &r, n, second, depth)
+		vector.edge(b, b, o, o2, stride, across, &r, n, second, depth)
 		if !slices.Equal(a, b) {
-			t.Fatalf("%v %v %v", across, r, s)
+			t.Fatalf("%v %v, %d runs, %d", across, r, n, second)
 		}
 	}
 }
