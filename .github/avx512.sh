@@ -6,7 +6,7 @@ set -e
 export GOEXPERIMENT=simd GOARCH=amd64
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-for pkg in h264 h265 vp8 vp9 av1 internal/pel internal/look internal/fdct mp4 y4m; do
+for pkg in h264 h265 vp8 vp9 av1 internal/pel internal/look internal/fdct scale mp4 y4m; do
 	out=$dir/$(basename "$pkg")
 	go test -c -o "$out" "./$pkg"
 	go tool objdump -s 'notnil/vid' "$out" >>"$dir/code"
