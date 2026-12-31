@@ -16,7 +16,7 @@ dependencies outside the standard library.
 | `mp4` | MP4 and QuickTime, plain and fragmented | plain and fragmented | encryption, edit lists beyond the first edit |
 | `webm` | WebM and Matroska | WebM and Matroska, also to a stream | encryption, compressed tracks |
 | `mpegts` | H.264, H.265, AAC and MP3 in transport streams, also `.m2ts` | | other codecs, encryption, all but the first program |
-| `hls` | on demand and live; transport streams, fragmented MP4, raw audio; AES-128 | on demand and live, several qualities, separate audio, fragmented MP4 | changing the quality while reading, low-latency HLS, SAMPLE-AES, subtitles |
+| `hls` | on demand and live; transport streams, fragmented MP4, raw audio; AES-128 | on demand and live, several qualities, separate audio, fragmented MP4, also for MPEG-DASH | changing the quality while reading, low-latency HLS, SAMPLE-AES, subtitles |
 | `ivf` | the format of codec test streams | the same | |
 | `y4m` | 8 to 16 bits, all chroma formats | the same | interlacing flags are only passed on |
 
@@ -111,6 +111,10 @@ Write the packets of the encoders to it, or those of a file, as in this
 
 For live video, set `Live` in `hls.Options`. With a `Window` as well, old segments are deleted, and
 `hls.Memory` keeps the files in memory and serves them.
+
+Set `DASH` to also write `/main.mpd`, for players of MPEG-DASH such as
+[dash.js](https://github.com/Dash-Industry-Forum/dash.js) and
+[Shaka Player](https://github.com/shaka-project/shaka-player). It lists the same segments.
 
 Segments start with key frames. Set `Key` in the frame at the start of each segment,
 such as every six seconds, in all encoders.
@@ -209,6 +213,8 @@ which also converts to RGB. FFmpeg's swscale is 1.3 times as fast on one CPU and
   library's decoders make of it.
 - FFmpeg plays the output of `hls`. So does hls.js in Chromium, with changes between two sizes: H.264
   with AAC on demand and live, and VP9 and AV1 with Opus on demand.
+- FFmpeg reads the output for MPEG-DASH, and dash.js and Shaka Player play it in Chromium: H.264 with
+  AAC, on demand and live.
 - What `scale` makes with the Lanczos filter differs from the output of FFmpeg's swscale by rounding
   only, with a PSNR of 70 dB.
 - `hls` reads streams that FFmpeg makes, with all frames and none damaged: transport streams, also
