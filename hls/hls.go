@@ -31,6 +31,23 @@
 // times, so that players can change between them. Encoders also make key frames
 // at scene changes, not always at the same ones, so mark the frames for the
 // segments with Frame.Key as well.
+//
+// # Low latency
+//
+// Live video is three segments late in most players. With Options.PartLength it
+// is about a second late in players that know low-latency HLS, such as those of
+// Apple, hls.js and Shaka Player. Use encoders with LowLatency set, give each packet its Duration,
+// and serve the files from a Memory:
+//
+//	files := &hls.Memory{}
+//	w, err := hls.NewWriter(files, &hls.Options{
+//		Live: true, Window: 10,
+//		SegmentLength: 2 * time.Second, PartLength: 200 * time.Millisecond,
+//	}, tracks...)
+//	http.Handle("/live/", http.StripPrefix("/live", files))
+//
+// Players have several requests open at any time, so HTTP/2 is best, and Apple
+// asks for it. Package net/http has it for all servers with TLS.
 package hls
 
 import (
@@ -72,6 +89,14 @@ type Options struct {
 	// always enough for three times the length of the longest segment. The
 	// default of zero keeps all, so that viewers can go back to the start.
 	Window int
+
+	// PartLength turns on low latency for live video: players get segments in
+	// parts of this length, and can be about three parts behind instead of
+	// three segments. It should be a multiple of the length of a frame, and of
+	// at least 200 milliseconds unless the network is fast. The storage must be
+	// a Memory, as its server holds the requests for what does not exist yet.
+	// Other players use the same files as before.
+	PartLength time.Duration
 
 	// Start is the time of day at PTS zero. If it is set, the playlists have the
 	// time of day of each segment. For live video, the default is such that
@@ -138,6 +163,7 @@ const tolerance = 2 * time.Millisecond
 type Writer struct {
 	mu      sync.Mutex
 	files   Storage
+	memory  *Memory // the files, if there are parts
 	o       Options
 	tracks  []*track
 	lead    *track
@@ -145,6 +171,7 @@ type Writer struct {
 	target  int             // seconds
 	main    []byte          // the main playlist, as it was written
 	started bool
+	ending  bool
 	timed   bool // there is a time of day
 	err     error
 }
@@ -162,6 +189,13 @@ type track struct {
 	queue []vid.Packet // of the current segment, and what comes after it
 	seen  int          // packets of the queue that do not start a segment
 	cut   int          // the next of Writer.cuts to use
+
+	// Of the current segment, if there are parts:
+	parts  int           // those that are written
+	packed int           // packets of the queue in them
+	body   []byte        // all of them
+	length time.Duration // of all of them
+	recent []parts       // the segments with parts, from the oldest to the current one
 
 	segments []segment // in the playlist
 	first    int       // number of the first one
@@ -194,7 +228,7 @@ func NewWriter(files Storage, o *Options, tracks ...Track) (*Writer, error) {
 	if o != nil {
 		x.o = *o
 	}
-	if x.o.SegmentLength < 0 || x.o.Window < 0 {
+	if x.o.SegmentLength < 0 || x.o.Window < 0 || x.o.PartLength < 0 {
 		return nil, broken("negative option")
 	}
 	if x.o.SegmentLength == 0 {
@@ -202,6 +236,18 @@ func NewWriter(files Storage, o *Options, tracks ...Track) (*Writer, error) {
 	}
 	if x.o.Window > 0 && !x.o.Live {
 		return nil, broken("a window is for live video")
+	}
+	if x.o.PartLength > 0 {
+		if !x.o.Live {
+			return nil, broken("parts are for live video")
+		}
+		if x.o.PartLength < 10*time.Millisecond || x.o.PartLength > x.o.SegmentLength {
+			return nil, broken("parts of %v do not fit segments of %v", x.o.PartLength, x.o.SegmentLength)
+		}
+		var ok bool
+		if x.memory, ok = files.(*Memory); !ok {
+			return nil, broken("parts need the storage Memory, not %T", files)
+		}
 	}
 	x.timed = !x.o.Start.IsZero()
 	x.target = max(seconds(x.o.SegmentLength), 1)
@@ -319,22 +365,43 @@ func (x *Writer) Write(p vid.Packet) error {
 	p.Data = bytes.Clone(p.Data)
 	t.queue = append(t.queue, p)
 	if t != x.lead {
-		x.err = x.follow(t)
+		if x.err = x.follow(t); x.err == nil {
+			x.err = x.split(t)
+		}
 		return x.err
 	}
+	if x.err = x.advance(t, p); x.err != nil || x.o.PartLength == 0 {
+		return x.err
+	}
+	// The other tracks may have waited to know if a segment ends.
+	for _, t := range x.tracks {
+		if x.err = x.split(t); x.err != nil {
+			break
+		}
+	}
+	return x.err
+}
+
+// advance ends the segments of all tracks if the last packet of the lead starts
+// a new one.
+func (x *Writer) advance(t *track, p vid.Packet) error {
 	n := len(t.queue) - 1
 	if n == 0 || !p.Key || p.PTS-t.queue[0].PTS < x.o.SegmentLength-tolerance {
 		return nil
 	}
 	x.cuts = append(x.cuts, p.PTS)
-	x.err = x.finish(t, n)
+	if err := x.finish(t, n); err != nil {
+		return err
+	}
 	for _, f := range x.tracks {
-		if f != t && x.err == nil {
-			x.err = x.follow(f)
+		if f != t {
+			if err := x.follow(f); err != nil {
+				return err
+			}
 		}
 	}
 	x.forget()
-	return x.err
+	return nil
 }
 
 // follow finishes the segments of a track that ends them where the lead does.
@@ -384,6 +451,15 @@ func (x *Writer) forget() {
 	}
 }
 
+// shifted adds shift to the times of packets, in place.
+func shifted(list []vid.Packet) []vid.Packet {
+	for i := range list {
+		list[i].PTS += shift
+		list[i].DTS += shift
+	}
+	return list
+}
+
 // finish writes a segment with the first n packets of the queue. The packet
 // after them, if there is one, starts the next segment.
 func (x *Writer) finish(t *track, n int) error {
@@ -403,13 +479,20 @@ func (x *Writer) finish(t *track, n int) error {
 		}
 		end = max(end, last.PTS+last.Duration)
 	}
-	for i := range list {
-		list[i].PTS += shift
-		list[i].DTS += shift
-	}
-	data, err := t.seg.Segment(list)
-	if err != nil {
-		return err
+	var data []byte
+	if x.o.PartLength > 0 {
+		if t.packed < n {
+			if err := x.pack(t, n); err != nil {
+				return err
+			}
+		}
+		data = t.body
+		x.endParts(t)
+	} else {
+		var err error
+		if data, err = t.seg.Segment(shifted(list)); err != nil {
+			return err
+		}
 	}
 	s := segment{number: t.first + len(t.segments), start: start, length: max(end-start, 0), size: len(data)}
 	if err := x.files.Put(t.file(s), data); err != nil {
@@ -429,7 +512,10 @@ func (x *Writer) finish(t *track, n int) error {
 	if err := x.trim(t); err != nil {
 		return err
 	}
-	if err := x.files.Put(t.Name+"/"+playlistFile, x.playlist(t, false)); err != nil {
+	if x.ending {
+		return nil // the playlists come later, all at once
+	}
+	if err := x.publish(t, false); err != nil {
 		return err
 	}
 	for _, t := range x.tracks {
@@ -491,6 +577,9 @@ func (x *Writer) end() error {
 	if !x.started {
 		return broken("no packets")
 	}
+	// Players that wait for the last segment should see at once that it is the
+	// last one.
+	x.ending = true
 	for _, t := range x.tracks {
 		// The track may go on for long after the end of the lead.
 		for i := 1; i < len(t.queue); i++ {
@@ -509,7 +598,7 @@ func (x *Writer) end() error {
 	}
 	for _, t := range x.tracks {
 		if t.started {
-			if err := x.files.Put(t.Name+"/"+playlistFile, x.playlist(t, true)); err != nil {
+			if err := x.publish(t, true); err != nil {
 				return err
 			}
 		}

@@ -2,6 +2,7 @@ package hls
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -54,9 +55,13 @@ func (d directory) Remove(name string) error {
 // Memory is a storage in memory that also serves its files over HTTP. It is
 // meant for live streams with a Window, which need no disk then. The zero value
 // is ready for use.
+//
+// With Options.PartLength, it holds requests for playlists and parts that are
+// about to exist, as low-latency HLS asks for.
 type Memory struct {
 	mu    sync.RWMutex
 	files map[string][]byte
+	edges map[string]*edge // of low-latency tracks, by the names of their directories
 }
 
 func (m *Memory) Put(name string, data []byte) error {
@@ -85,12 +90,24 @@ func (m *Memory) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
 	m.mu.RLock()
 	data, ok := m.files[name]
+	e := m.edges[path.Dir(name)]
 	m.mu.RUnlock()
-	if !ok {
+	age := 0 * time.Second
+	if e != nil {
+		var status int
+		if data, age, status = m.wait(e, name, r); status != http.StatusOK {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+	} else if !ok {
 		http.NotFound(w, r)
 		return
 	}
 	setHeaders(w, name)
+	if age > 0 {
+		w.Header().Set("Cache-Control", fmt.Sprintf("max-age=%d", int(age.Seconds())))
+	}
 	// No time of change: HTTP has only seconds, and playlists can change faster.
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }

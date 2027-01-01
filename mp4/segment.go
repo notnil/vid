@@ -39,6 +39,18 @@ func (x *Segmenter) Header() []byte {
 // packet lasts until the DTS of the next one of its stream, and the last one
 // for its Duration.
 func (x *Segmenter) Segment(packets []vid.Packet) ([]byte, error) {
+	return x.segment(packets, true)
+}
+
+// Chunk returns a further part of a segment. A segment can be made in steps, to
+// send its start while the rest does not exist yet: one call of Segment, then
+// calls of Chunk. All of them in a row are the segment. A chunk also plays after
+// the header, if it starts with a key frame.
+func (x *Segmenter) Chunk(packets []vid.Packet) ([]byte, error) {
+	return x.segment(packets, false)
+}
+
+func (x *Segmenter) segment(packets []vid.Packet, first bool) ([]byte, error) {
 	for _, o := range x.streams {
 		o.samples = o.samples[:0]
 	}
@@ -87,7 +99,9 @@ func (x *Segmenter) Segment(packets []vid.Packet) ([]byte, error) {
 		return nil, broken("segment with more than 2 GB")
 	}
 	b := make(boxes, 0, size+20*count+200+100*len(x.streams))
-	b.box("styp", func() { b.text("msdh"); b.u32(0); b.text("msdh"); b.text("msix") })
+	if first {
+		b.box("styp", func() { b.text("msdh"); b.u32(0); b.text("msdh"); b.text("msix") })
+	}
 	x.number++
 	b.fragment(x.streams, x.number, size)
 	for _, p := range packets {
